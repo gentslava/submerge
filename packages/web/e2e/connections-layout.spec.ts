@@ -255,7 +255,8 @@ test("populated connections keep their desktop rows and actions reachable", asyn
   await expect(sourceColumn).toHaveCSS("text-align", "left");
   await expect(destinationColumn).toHaveCSS("text-align", "left");
   await expect(typeColumn).toHaveCSS("text-align", "center");
-  await expect(nodeColumn).toHaveCSS("justify-content", "flex-start");
+  // Chromium may serialize flex-start as its canonical alias flow-start.
+  await expect(nodeColumn).toHaveCSS("justify-content", /^(?:flex|flow)-start$/);
   await expect(nodeColumn).toHaveCSS("padding-left", "16px");
   await expect(timeColumn).toHaveCSS("text-align", "right");
 
