@@ -23,6 +23,7 @@ const MEMORY_GRACE_MS = 10 * 60_000;
 
 export class Prober {
   private names: string[] = []; // rotation order
+  private probeUrl?: string;
   private cursor = 0;
   private lastSeen = new Map<string, number>(); // latest measurement time ON THE PROBER'S URL
   private lastDelay = new Map<string, number>(); // …and its value (survives reloads). Per-URL:
@@ -32,6 +33,14 @@ export class Prober {
   private lastInView = new Map<string, number>(); // when the name last appeared in a snapshot
 
   constructor(private readonly deps: ProberDeps) {}
+
+  private useUrl(url: string): void {
+    if (this.probeUrl === url) return;
+    this.probeUrl = url;
+    this.lastSeen.clear();
+    this.lastDelay.clear();
+    this.lastAttempt.clear();
+  }
 
   // Digest a /proxies snapshot: refresh the node set (rotation keeps its order,
   // new names append, vanished names drop) and each node's latest-measured time.
@@ -43,14 +52,22 @@ export class Prober {
     // URL never gets a measurement (so optimal/sticky can't judge that node). Read the
     // per-URL series directly (no fallback to the shared history, unlike historyForUrl).
     const { url } = this.deps.getProbeConfig();
+    this.useUrl(url);
     const current = (resp.proxies.PROXY?.all ?? []).filter((n) => !PSEUDO_NODE_SET.has(n));
     const currentSet = new Set(current);
+    for (const name of current) {
+      const group = resp.proxies[name];
+      if (group?.now && group.all?.includes(group.now) && !PSEUDO_NODE_SET.has(group.now)) {
+        currentSet.delete(name);
+        currentSet.add(group.now);
+      }
+    }
     // Rotation follows the snapshot instantly (self-heals on the next observe);
     // measurement memory is pruned lazily below, with the grace period.
     this.names = this.names.filter((n) => currentSet.has(n));
-    for (const n of current) if (!this.names.includes(n)) this.names.push(n);
+    for (const n of currentSet) if (!this.names.includes(n)) this.names.push(n);
     if (this.cursor >= this.names.length) this.cursor = 0;
-    for (const n of current) this.lastInView.set(n, now);
+    for (const n of currentSet) this.lastInView.set(n, now);
     for (const [k, seenAt] of [...this.lastInView]) {
       if (!currentSet.has(k) && now - seenAt > MEMORY_GRACE_MS) {
         this.lastInView.delete(k);
@@ -59,7 +76,7 @@ export class Prober {
         this.lastAttempt.delete(k);
       }
     }
-    for (const n of current) {
+    for (const n of currentSet) {
       const last = resp.proxies[n]?.extra?.[url]?.history.at(-1);
       if (!last) continue; // no measurement on OUR url yet (fresh/reloaded) — keep memory
       const ms = Date.parse(last.time);
@@ -90,14 +107,18 @@ export class Prober {
   // Probe the next rolling batch of stale nodes. Batch size spreads a full
   // sweep across the check interval: ceil(total × pulse / interval), min 1,
   // capped by `concurrency` so a tiny interval can't burst 90 parallel probes.
-  async tick(): Promise<void> {
+  async tick(priority?: string): Promise<void> {
     if (this.names.length === 0) return;
     const { url, intervalSec } = this.deps.getProbeConfig();
     const now = (this.deps.now ?? Date.now)();
+    this.useUrl(url);
     const staleMs = intervalSec * 1000;
     const isStale = (n: string) => {
       const seen = this.lastSeen.get(n) ?? Number.NEGATIVE_INFINITY;
       const tried = this.lastAttempt.get(n) ?? Number.NEGATIVE_INFINITY;
+      // An active probe completed within its deadline. Count start-to-start
+      // so a 300 ms response doesn't cost another entire five-second pulse.
+      if (n === priority && seen <= tried + 3000) return tried <= now - staleMs;
       return Math.max(seen, tried) <= now - staleMs;
     };
     // Dynamic term = nodes-per-pulse needed to sweep the whole fleet within staleMs;
@@ -111,11 +132,12 @@ export class Prober {
       Math.max(1, Math.ceil((this.names.length * this.deps.pulseMs) / staleMs)),
     );
     const picked: string[] = [];
+    if (priority && this.names.includes(priority) && isStale(priority)) picked.push(priority);
     let lastOffset = -1;
     for (let step = 0; step < this.names.length && picked.length < batch; step++) {
       const idx = (this.cursor + step) % this.names.length;
       const name = this.names[idx] as string;
-      if (isStale(name)) {
+      if (name !== priority && isStale(name)) {
         picked.push(name);
         lastOffset = step;
       }

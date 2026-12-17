@@ -263,3 +263,44 @@ describe("Prober batching", () => {
     expect(probe).toHaveBeenCalledTimes(1);
   });
 });
+
+it("prioritizes the active node without waiting an extra pulse for probe completion", async () => {
+  let now = T0;
+  const { prober, probe } = makeProber({ intervalSec: 10, nowMs: () => now });
+  prober.observe(resp(["A", "B", "C", "D"]));
+  await prober.tick("D");
+  expect(probe.mock.calls[0]).toEqual(["D", PROBE_URL]);
+  expect(probe).toHaveBeenCalledTimes(2);
+  now += 10000;
+  prober.observe(resp(["A", "B", "C", "D"], { D: new Date(T0 + 2900).toISOString() }));
+  probe.mockClear();
+  await prober.tick("D");
+  expect(probe.mock.calls[0]).toEqual(["D", PROBE_URL]);
+});
+
+it("starts a fresh sweep after a policy URL change", async () => {
+  let url = PROBE_URL;
+  const probe = vi.fn(async () => ({}));
+  const prober = new Prober({
+    probe,
+    getProbeConfig: () => ({ url, intervalSec: 60 }),
+    pulseMs: 5000,
+    now: () => T0,
+  });
+  const snapshot = resp(["A"], { A: new Date(T0).toISOString() });
+  prober.observe(snapshot);
+  url = "https://different.test/";
+  prober.observe(snapshot);
+  await prober.tick();
+  expect(probe).toHaveBeenCalledWith("A", url);
+});
+
+it("prioritizes the selected physical member inside a group", async () => {
+  const { prober, probe } = makeProber();
+  const snapshot = resp(["A", "G"]);
+  snapshot.proxies.G = { name: "G", type: "URLTest", all: ["X", "Y"], now: "Y" };
+  snapshot.proxies.Y = { name: "Y", type: "vless" };
+  prober.observe(snapshot);
+  await prober.tick("Y");
+  expect(probe.mock.calls[0]).toEqual(["Y", PROBE_URL]);
+});

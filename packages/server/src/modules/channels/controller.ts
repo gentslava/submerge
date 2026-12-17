@@ -151,6 +151,7 @@ export class ChannelController {
   // failover (flee a node that just went unreachable rather than waiting for its slow
   // EWMA effective latency to climb). Reset to 0 whenever the active node answers.
   private optimalActiveMisses = 0;
+  private optimalRetryAfter = new Map<string, number>();
   // Consecutive «slow but alive» ticks of the active node (raw latency far worse than the
   // best reachable node) — the proactive-degradation escape. Reset when it's not slow.
   private optimalSlowTicks = 0;
@@ -174,6 +175,7 @@ export class ChannelController {
     this.lastSpeedNow = null;
     this.lastClearedFixed = null;
     this.optimalLatency.clear();
+    this.optimalRetryAfter.clear();
     this.optimalSuccess.clear();
     this.optimalActiveMisses = 0;
     this.optimalSlowTicks = 0;
@@ -246,14 +248,16 @@ export class ChannelController {
     // not every poll — throttle to intervalSec (1 s slack for poll jitter).
     const { url, intervalSec } = policyProbe(policy);
     const t = this.deps.now();
-    if (t - this.lastCheck < intervalSec * 1000 - 1000) return;
+    const due = t - this.lastCheck >= intervalSec * 1000 - 1000;
+    if (policy.kind === "optimal") {
+      if (due) this.lastCheck = t;
+      await this.tickOptimal(view, channel.id, policy, t, due);
+      return;
+    }
+    if (!due) return;
     this.lastCheck = t;
     if (policy.kind === "manual") {
       await this.tickManual(view, channel.id, policy, url, t); // Task 4
-      return;
-    }
-    if (policy.kind === "optimal") {
-      await this.tickOptimal(view, channel.id, policy, t);
       return;
     }
     await this.tickSticky(view, channel.id, policy, url, t);
@@ -270,15 +274,22 @@ export class ChannelController {
   private async tickOptimal(
     view: NodeView,
     channelId: string,
-    _policy: Extract<ChannelPolicy, { kind: "optimal" }>,
+    policy: Extract<ChannelPolicy, { kind: "optimal" }>,
     at: number,
+    due: boolean,
   ): Promise<void> {
     const candidates = selectableNames(view);
     if (candidates.length === 0) return;
 
-    // EWMA smoothing factor from a half-life measured in MEASUREMENTS (not seconds), so the
-    // window is the same regardless of «Интервал проверки» — tickOptimal is throttled to run
-    // once per interval, so one tick = one sample. α = 1 − 2^(−1/N).
+    const active = view.autoNow;
+    const initial = !active || !candidates.includes(active);
+    // Between scoring ticks, only a measured timeout warrants abandoning a
+    // valid selection. A reload can temporarily erase the entire history.
+    const current = view.all.find((n) => n.name === active);
+    const timeout = current?.history.at(-1) === 0;
+    if (!initial && !timeout && (!due || current?.delay == null)) return;
+
+    // Sample once per configured interval, regardless of extra liveness checks.
     const alpha = 1 - 2 ** (-1 / OPTIMAL_EWMA_HALF_LIFE_SAMPLES);
     const delayOf = (name: string): number | null => {
       const item = view.all.find((n) => n.name === name);
@@ -287,11 +298,14 @@ export class ChannelController {
     const ewma = (prev: number | undefined, sample: number): number =>
       prev === undefined ? sample : prev + alpha * (sample - prev);
 
-    for (const name of candidates) {
-      const d = delayOf(name);
-      this.optimalSuccess.set(name, ewma(this.optimalSuccess.get(name), d != null ? 1 : 0));
-      // Only successful measurements move the latency EWMA; a miss ages success only.
-      if (d != null) this.optimalLatency.set(name, ewma(this.optimalLatency.get(name), d));
+    if (due) {
+      for (const name of candidates) {
+        const d = delayOf(name);
+        if (d === null && view.all.find((n) => n.name === name)?.history.at(-1) !== 0) continue;
+        this.optimalSuccess.set(name, ewma(this.optimalSuccess.get(name), d != null ? 1 : 0));
+        // Only successful measurements move the latency EWMA; a miss ages success only.
+        if (d != null) this.optimalLatency.set(name, ewma(this.optimalLatency.get(name), d));
+      }
     }
 
     // Effective latency = smoothed latency inflated by unreliability. A never-measured
@@ -299,46 +313,48 @@ export class ChannelController {
     // Precompute once per candidate (the argmin + the reason both read it).
     const eff = new Map<string, number>();
     for (const name of candidates) {
-      const lat = this.optimalLatency.get(name);
+      const lat = this.optimalLatency.get(name) ?? delayOf(name);
       eff.set(
         name,
-        lat === undefined
+        lat === null
           ? Number.POSITIVE_INFINITY
-          : lat / Math.max(this.optimalSuccess.get(name) ?? 0, OPTIMAL_SUCCESS_EPSILON),
+          : lat / Math.max(this.optimalSuccess.get(name) ?? 1, OPTIMAL_SUCCESS_EPSILON),
       );
     }
     const effOf = (name: string): number => eff.get(name) ?? Number.POSITIVE_INFINITY;
     // Round for the decision log; "∞" for a still-unmeasured node.
     const num = (v: number): string => (Number.isFinite(v) ? String(Math.round(v)) : "∞");
 
-    let best = candidates[0] as string;
-    for (const name of candidates) if (effOf(name) < effOf(best)) best = name;
-
-    const active = view.autoNow;
-    if (!active || !candidates.includes(active)) {
-      const suffix = Number.isFinite(effOf(best)) ? ` (${num(effOf(best))} ms eff)` : "";
-      await this.apply(channelId, active, best, `initial pick: ${best}${suffix}`, at);
+    // Require a positive latest result even on initial selection. A recently
+    // failed node is a last resort only if the new selection also goes down.
+    for (const [name, until] of this.optimalRetryAfter) {
+      if (at >= until) this.optimalRetryAfter.delete(name);
+    }
+    const reachable = candidates.filter((name) => name !== active && delayOf(name) !== null);
+    const preferred = reachable.filter((name) => !this.optimalRetryAfter.has(name));
+    const activeRaw = initial ? null : delayOf(active);
+    const pool = preferred.length === 0 && activeRaw === null ? reachable : preferred;
+    let target: string | null = null;
+    for (const name of pool) {
+      if (target === null || effOf(name) < effOf(target)) target = name;
+    }
+    if (initial) {
+      if (target)
+        await this.apply(
+          channelId,
+          active,
+          target,
+          `initial pick: ${target} (${num(effOf(target))} ms eff)`,
+          at,
+        );
       this.optimalActiveMisses = 0;
       this.optimalSlowTicks = 0;
       return;
     }
 
-    // Only ever switch TO a node that answers RIGHT NOW — never route onto one that's
-    // momentarily down even if its history looks great. `target` is the best reachable
-    // node other than the active one (by effective latency), or null when none answer.
-    let target: string | null = null;
-    let targetRaw: number | null = null;
-    for (const n of candidates) {
-      const raw = delayOf(n);
-      if (n === active || raw == null) continue;
-      if (target === null || effOf(n) < effOf(target)) {
-        target = n;
-        targetRaw = raw;
-      }
-    }
+    const targetRaw = target === null ? null : delayOf(target);
     const targetEff = target === null ? Number.POSITIVE_INFINITY : effOf(target);
     const activeEff = effOf(active);
-    const activeRaw = delayOf(active); // null = the active node timed out this tick
     // The proactive margin must see acute degradation too: a node with a good EWMA history
     // but a bad current ping would otherwise keep a low activeEff and block a switch even
     // when every other node is clearly faster right now (e.g. 358 ms raw vs 259 ms best).
@@ -355,6 +371,8 @@ export class ChannelController {
         `optimal: ${active} down → ${target} (${num(targetEff)} ms eff)`,
         at,
       );
+      if (!due) this.optimalSuccess.set(active, ewma(this.optimalSuccess.get(active), 0));
+      this.optimalRetryAfter.set(active, at + policy.intervalSec * 1000);
       this.optimalActiveMisses = 0;
       this.optimalSlowTicks = 0;
       return;

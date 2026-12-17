@@ -35,7 +35,7 @@ export class LiveHub {
   readonly emitter = new EventEmitter();
   private deps: HubDeps;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private trafficAbort: AbortController | null = null;
+  private runAbort: AbortController | null = null;
   private lastView: NodeView | null = null;
   private lastHealth = false;
   private lastTotals: { up: number; down: number } | null = null;
@@ -130,24 +130,25 @@ export class LiveHub {
       });
   }
 
-  private scheduleNext(): void {
-    this.timer = setTimeout(async () => {
-      await this.pollOnce();
-      if (this.timer !== null) this.scheduleNext(); // re-arm unless stopped
-    }, this.deps.getInterval());
+  private async pollLoop(signal: AbortSignal): Promise<void> {
+    const started = performance.now();
+    await this.pollOnce();
+    if (signal.aborted) return;
+    const remaining = this.deps.getInterval() - (performance.now() - started);
+    this.timer = setTimeout(() => void this.pollLoop(signal), Math.max(0, remaining));
   }
 
   private async pumpTraffic(): Promise<void> {
     // Snapshot the controller for this pump's lifetime: a stop()→start() during
     // the retry sleep installs a NEW controller, and this generation must exit
     // rather than re-enter on it (avoids two concurrent pumps / duplicate events).
-    const ctrl = this.trafficAbort;
+    const ctrl = this.runAbort;
     // A stream must LIVE this long to count as healthy. Resetting the backoff on
     // the first sample instead would let a flapping stream (one frame, then drop)
     // re-arm both the error report and the 1 s retry every cycle.
     const STABLE_STREAM_MS = 30_000;
     let failures = 0;
-    while (this.trafficAbort === ctrl && ctrl !== null) {
+    while (this.runAbort === ctrl && ctrl !== null) {
       const startedAt = Date.now();
       try {
         for await (const s of this.deps.streamTraffic(ctrl.signal)) {
@@ -161,22 +162,21 @@ export class LiveHub {
       // Retry with capped exponential backoff (1 s → 30 s) so a persistent
       // failure (wrong secret, engine gone) doesn't hot-loop every second.
       const delayMs = failures === 0 ? 1000 : Math.min(1000 * 2 ** (failures - 1), 30_000);
-      if (this.trafficAbort === ctrl) await new Promise((r) => setTimeout(r, delayMs));
+      if (this.runAbort === ctrl) await new Promise((r) => setTimeout(r, delayMs));
     }
   }
 
   start(): void {
-    if (this.timer !== null) return; // already running
-    void this.pollOnce();
-    this.scheduleNext();
-    this.trafficAbort = new AbortController();
+    if (this.runAbort) return; // already running
+    this.runAbort = new AbortController();
+    void this.pollLoop(this.runAbort.signal);
     void this.pumpTraffic();
   }
 
   stop(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.trafficAbort?.abort();
-    this.trafficAbort = null;
+    this.runAbort?.abort();
+    this.runAbort = null;
   }
 }

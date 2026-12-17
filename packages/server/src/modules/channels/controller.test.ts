@@ -372,7 +372,78 @@ describe("ChannelController optimal", () => {
   const vw = (autoNow: string | null, delays: Record<string, number | null>): NodeView => ({
     now: "AUTO",
     autoNow,
-    all: Object.entries(delays).map(([name, d]) => node(name, d)),
+    all: Object.entries(delays).map(([name, d]) => ({ ...node(name, d), history: [d ?? 0] })),
+  });
+
+  it("escapes on the first timeout snapshot between scoring ticks and avoids instant return", async () => {
+    const h = harness(optimalPolicy({ intervalSec: 60 }));
+    await h.ctrl.tick(vw("A", { A: 50, B: 200 }));
+    h.setClock(55_000);
+    await h.ctrl.tick(
+      toGroupView(
+        {
+          AUTO: { name: "AUTO", type: "selector", now: "A", all: ["A", "B"] },
+          A: { name: "A", type: "vless", history: [{ time: "t", delay: 0 }] },
+          B: { name: "B", type: "vless", history: [{ time: "t", delay: 200 }] },
+        },
+        "AUTO",
+      ),
+    );
+    expect(h.selected).toEqual(["B"]);
+    h.setClock(60_000);
+    await h.ctrl.tick(vw("B", { A: 50, B: 200 }));
+    expect(h.selected).toEqual(["B"]);
+    h.setClock(120_000);
+    await h.ctrl.tick(vw("B", { A: 50, B: 200 }));
+    expect(h.selected).toEqual(["B", "A"]);
+  });
+
+  it("retries on the next poll and allows a recovered member as a last resort", async () => {
+    const h = harness(optimalPolicy({ intervalSec: 60 }));
+    const failed = vw("A", { A: null, B: null });
+    await h.ctrl.tick(failed);
+    expect(h.selected).toEqual([]);
+    h.setClock(5_000);
+    const recovered = vw("A", { A: null, B: 100 });
+    await h.ctrl.tick(recovered);
+    expect(h.selected).toEqual(["B"]);
+    h.setClock(10_000);
+    const secondFailure = vw("B", { A: 150, B: null });
+    await h.ctrl.tick(secondFailure);
+    expect(h.selected).toEqual(["B", "A"]);
+  });
+
+  it("ranks a newly measured fallback by its first success between ticks", async () => {
+    const h = harness(optimalPolicy());
+    await h.ctrl.tick(vw("A", { A: 10, B: 200 }));
+    h.setClock(1000);
+    await h.ctrl.tick(vw("A", { A: null, B: 200, C: 40 }));
+    expect(h.selected).toEqual(["C"]);
+  });
+
+  it("never initializes to a failed member even with the best historical score", async () => {
+    const h = harness(optimalPolicy());
+    await h.ctrl.tick(vw(null, { A: null, B: null }));
+    expect(h.selected).toEqual([]);
+    h.setClock(1_000);
+    await h.ctrl.tick(vw(null, { A: 10, B: 200 }));
+    expect(h.selected).toEqual(["A"]);
+    h.setClock(10_000);
+    await h.ctrl.tick(vw("gone", { A: null, B: 200 }));
+    expect(h.selected).toEqual(["A", "B"]);
+  });
+
+  it("keeps scoring throttled for healthy or unmeasured active members", async () => {
+    const h = harness(optimalPolicy());
+    await h.ctrl.tick(vw("A", { A: 100, B: 200 }));
+    h.setClock(1_000);
+    await h.ctrl.tick(vw("A", { A: 999, B: 50 }));
+    const reloading = vw("A", { A: null, B: 50 });
+    reloading.all[0]?.history.pop();
+    await h.ctrl.tick(reloading);
+    h.setClock(60_000);
+    await h.ctrl.tick(reloading);
+    expect(h.selected).toEqual([]);
   });
 
   it("initially picks the lowest effective-latency node", async () => {

@@ -19,6 +19,34 @@ function collect(hub: LiveHub, n: number): Promise<LiveEvent[]> {
 }
 
 describe("LiveHub", () => {
+  it("budgets probe time inside the pulse without overlapping the startup poll", async () => {
+    vi.useFakeTimers();
+    const fetchView = vi.fn(async () => view);
+    const hub = new LiveHub({
+      fetchView,
+      getInterval: () => 5000,
+      streamTraffic: async function* () {},
+      afterView: async () => {
+        await new Promise((resolve) =>
+          setTimeout(resolve, fetchView.mock.calls.length === 1 ? 6000 : 3000),
+        );
+      },
+    });
+    try {
+      hub.start();
+      await vi.advanceTimersByTimeAsync(5500);
+      expect(fetchView).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5600);
+      expect(fetchView).toHaveBeenCalledTimes(3);
+      hub.stop();
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(fetchView).toHaveBeenCalledTimes(3);
+    } finally {
+      hub.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("emits nodeUpdate + health(true) after a successful poll", async () => {
     const hub = new LiveHub({
       fetchView: vi.fn(async () => view),

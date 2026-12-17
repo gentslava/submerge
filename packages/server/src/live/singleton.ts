@@ -55,10 +55,15 @@ export const liveHub = new LiveHub({
   streamTraffic,
   getInterval: () => PULSE_MS,
   fetchTotals: getTotals,
-  afterView: async () => {
+  afterView: async (view) => {
     await registry.runOnce();
     // After the controllers so a policy switch this tick can't race the batch.
-    await prober.tick();
+    const active = view.all.find((node) => node.name === view.autoNow);
+    const priority =
+      readDefaultPolicy(db).kind === "optimal" && view.now === "AUTO"
+        ? (active?.members?.find((member) => member.active)?.name ?? active?.name)
+        : undefined;
+    await prober.tick(priority);
     // Passive per-node throughput sampling (Phase 4c b) — best-effort, own errors.
     await recordPassiveBandwidth(db, Date.now());
   },
