@@ -29,20 +29,7 @@ function iniSections(text: string): Record<string, Record<string, string>> {
 
 // AmneziaWG obfuscation params mihomo accepts. Numeric vs string (i*/j* are
 // junk-packet DSL strings, not numbers — Number() would give NaN).
-const AWG_NUM_KEYS = [
-  "jc",
-  "jmin",
-  "jmax",
-  "s1",
-  "s2",
-  "s3",
-  "s4",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "itime",
-] as const;
+const AWG_NUM_KEYS = ["jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "itime"] as const;
 const AWG_STR_KEYS = ["i1", "i2", "i3", "i4", "i5", "j1", "j2", "j3"] as const;
 
 export function parseWireguardConf(text: string): ProxyConfig {
@@ -68,6 +55,18 @@ export function parseWireguardConf(text: string): ProxyConfig {
   }
   for (const k of AWG_STR_KEYS) {
     if (iface[k]) awg[k] = iface[k] as string;
+  }
+  // AWG 2.0 supports a decimal uint32 range for each packet header.
+  for (const k of ["h1", "h2", "h3", "h4"]) {
+    const value = iface[k];
+    if (!value) continue;
+    const match = /^(\d+)(?:-(\d+))?$/.exec(value);
+    const first = Number(match?.[1]);
+    const last = Number(match?.[2] ?? first);
+    if (!match || first > last || last > 0xffffffff) {
+      throw new Error(`Invalid AmneziaWG ${k.toUpperCase()} header`);
+    }
+    awg[k] = match[2] ? value : first;
   }
   const hasAwg = Object.keys(awg).length > 0;
 

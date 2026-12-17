@@ -24,6 +24,20 @@ Endpoint = 194.41.113.64:443
 PersistentKeepalive = 25`;
 
 describe("parseWireguardConf", () => {
+  it("preserves all four unsigned AWG header ranges", () => {
+    const conf = AWG_CONF.replace(/^H(\d) = .+$/gm, "H$1 = $100-$199");
+    expect(parseWireguardConf(conf)["amnezia-wg-option"]).toMatchObject({
+      h1: "100-199",
+      h2: "200-299",
+      h3: "300-399",
+      h4: "400-499",
+    });
+  });
+
+  it.each(["9-2", "2-4294967296", "1-abc"])("rejects invalid header %s", (value) => {
+    expect(() => parseWireguardConf(AWG_CONF.replace("1987912497", value))).toThrow(/H1/);
+  });
+
   it("maps an AmneziaWG .conf to a mihomo wireguard proxy", () => {
     const p = parseWireguardConf(AWG_CONF) as Record<string, unknown>;
     expect(p).toMatchObject({

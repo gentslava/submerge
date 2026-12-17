@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AddSourceInput, Source } from "@submerge/shared";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
@@ -16,6 +17,47 @@ import {
   SourceRefreshStageError,
   sourceRefreshErrorCategory,
 } from "./refresh.js";
+import { parseAmneziaVpnLink, parseWireguardConf } from "./wireguard.js";
+
+// Static AWG sources never auto-refresh. Repair only snapshots identical to the
+// output of the old parser, which silently discarded every range.
+export function backfillAwgHeaders(db: Db): number {
+  const rows = db.select().from(sources).where(eq(sources.kind, "amneziawg")).all();
+  let recovered = 0;
+  for (const row of rows) {
+    let proxy: Source["proxies"][number];
+    try {
+      proxy = /^vpn:\/\//i.test(row.value.trim())
+        ? parseAmneziaVpnLink(row.value)
+        : parseWireguardConf(row.value);
+    } catch {
+      // An unreadable source must not block boot. Keep its saved snapshot.
+      continue;
+    }
+    const options = proxy["amnezia-wg-option"];
+    if (!options || typeof options !== "object") continue;
+    // A ranges-only profile used to default to "WireGuard <host>".
+    // Keep the saved name so routing and exclusions retain their identity.
+    const saved = row.proxies[0];
+    if (!saved) continue;
+    proxy.name = saved.name;
+    const legacy = { ...proxy };
+    const entries = Object.entries(options).filter(
+      ([key, value]) => !(/^h[1-4]$/.test(key) && typeof value === "string"),
+    );
+    if (entries.length === Object.keys(options).length) continue;
+    if (entries.length) legacy["amnezia-wg-option"] = Object.fromEntries(entries);
+    else delete legacy["amnezia-wg-option"];
+    if (isDeepStrictEqual(row.proxies, [legacy])) {
+      db.update(sources)
+        .set({ proxies: [proxy] })
+        .where(eq(sources.id, row.id))
+        .run();
+      recovered++;
+    }
+  }
+  return recovered;
+}
 
 // One-shot backfill of sub_url for rows added before the column existed, so they
 // participate in dedup without waiting for a refresh. Only the network-free kinds:

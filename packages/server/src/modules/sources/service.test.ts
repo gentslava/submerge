@@ -10,6 +10,7 @@ import type { SourceRefreshStageError } from "./refresh.js";
 import { isRefreshableSource } from "./refresh.js";
 import {
   addSource,
+  backfillAwgHeaders,
   backfillSubUrls,
   listSources,
   refreshSource,
@@ -44,6 +45,29 @@ function stubNet(
 afterEach(() => vi.unstubAllGlobals());
 
 describe("sources service", () => {
+  it("recovers legacy AWG snapshots once and skips unreadable or divergent sources", async () => {
+    const db = freshDb();
+    ensureDefaultChannel(db);
+    stubNet();
+    const configPath = tmpConfig();
+    const value =
+      "[Interface]\nPrivateKey = k\nJc = 3\nH1 = 2147483648-4294967295\n[Peer]\nPublicKey = p\nEndpoint = example.org:443";
+    const { source } = await addSource(db, { value, hwid: false }, configPath);
+    expect(readFileSync(configPath, "utf8")).toContain("2147483648-4294967295");
+    const [proxy] = source.proxies;
+    if (!proxy) throw new Error("Expected AWG proxy");
+    const proxies = [{ ...proxy, "amnezia-wg-option": { jc: 3 } }];
+    db.update(sources).set({ proxies }).run();
+    for (const raw of ["vpn://invalid", value.replace("example.org", "other.org")]) {
+      db.insert(sources).values({ kind: "amneziawg", value: raw, label: "other", proxies }).run();
+    }
+    expect(backfillAwgHeaders(db)).toBe(1);
+    expect(backfillAwgHeaders(db)).toBe(0);
+    const rows = db.select().from(sources).all();
+    expect(rows[0]?.proxies).toEqual(source.proxies);
+    expect(rows.slice(1).map((r) => r.proxies)).toEqual([proxies, proxies]);
+  });
+
   it("stores and reparses a static JSON node without HWID or subscription fetches", async () => {
     const db = freshDb();
     ensureDefaultChannel(db);

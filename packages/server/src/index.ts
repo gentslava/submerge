@@ -24,7 +24,7 @@ import {
 } from "./modules/settings/secret-rotation.js";
 import { sourceRefreshScheduler } from "./modules/sources/instance.js";
 import { startSchedulerAfter } from "./modules/sources/scheduler.js";
-import { backfillSubUrls } from "./modules/sources/service.js";
+import { backfillAwgHeaders, backfillSubUrls } from "./modules/sources/service.js";
 import { contentTypeFor, safeResolve } from "./static.js";
 import { appRouter } from "./trpc/router.js";
 
@@ -66,6 +66,7 @@ validateGatewayStartup(db, prepareMihomoSecretForBootstrap(db));
 
 // Backfill sub_url for pre-migration sub/deep-link rows so dedup covers them.
 backfillSubUrls(db);
+backfillAwgHeaders(db);
 
 // Abandoned sessions are otherwise pruned only if their exact id is looked up
 // again — sweep the expired ones on boot so the table can't grow unbounded.
