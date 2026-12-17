@@ -16,18 +16,10 @@ interface ActiveNodeCardProps {
   autoNow: string | null;
   all: NodeItem[];
   totals: { up: number; down: number } | null;
-  latency: readonly number[];
   checkInterval: number;
 }
 
-export function ActiveNodeCard({
-  now,
-  autoNow,
-  all,
-  totals,
-  latency,
-  checkInterval,
-}: ActiveNodeCardProps) {
+export function ActiveNodeCard({ now, autoNow, all, totals, checkInterval }: ActiveNodeCardProps) {
   const isAuto = now === "AUTO";
   // Under AUTO, show the real node the url-test group currently routes through.
   const displayName = isAuto ? autoNow : now;
@@ -122,7 +114,11 @@ export function ActiveNodeCard({
         </div>
       </div>
 
-      <LatencyChart history={latency} checkInterval={checkInterval} />
+      <LatencyChart
+        history={active?.history ?? []}
+        timestamps={active?.historyTimestamps}
+        checkInterval={checkInterval}
+      />
     </section>
   );
 }

@@ -218,3 +218,35 @@ test("compact header menu closes on an outside pointer press", async ({ page }) 
 
   await expect(page.getByRole("button", { name: "Пинг всех" })).toBeHidden();
 });
+
+test("active latency keeps timed gaps, repeated checks and timeouts after reload", async ({
+  page,
+}, testInfo) => {
+  const now = Date.UTC(2026, 11, 17, 12);
+  await page.clock.setFixedTime(now);
+  await installTrpcFixture(page, {
+    "nodes.list": {
+      ...scrollableNodesList,
+      all: [
+        {
+          ...scrollableNodesList.all[0],
+          history: [42, 42, 0, 42],
+          historyTimestamps: [5, 4, 2, 0].map((slot) =>
+            new Date(now - slot * 300_000).toISOString(),
+          ),
+        },
+      ],
+    },
+  });
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await page.goto("/");
+  const track = page.getByTestId("latency-chart").locator(".latency-chart-track");
+  for (let i = 0; i < 2; i++) {
+    if (i) await page.reload();
+    await expect(track.locator(".group")).toHaveCount(4);
+    await expect(track.locator(":scope > div").nth(37)).toContainText("таймаут");
+    await expect(track.locator(":scope > div").nth(36)).toHaveText("");
+    await expectNoDocumentOverflow(page);
+  }
+  await page.screenshot({ path: testInfo.outputPath("nodes-dark.png") });
+});

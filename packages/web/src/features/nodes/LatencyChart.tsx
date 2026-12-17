@@ -2,6 +2,7 @@ interface LatencyChartProps {
   // Latency series (ms; 0 = timeout), oldest → newest — one bar per mihomo check.
   // Timeouts are kept and rendered as failure spikes.
   history: readonly number[];
+  timestamps?: readonly string[] | undefined;
   // Seconds between checks (the AUTO group's url-test interval) — drives the time axis,
   // since each bar is one check.
   checkInterval: number;
@@ -27,9 +28,27 @@ function agoLabel(seconds: number): string {
 // A latency bar chart for the active node, fed by mihomo's recorded history.
 // Successful round-trips scale by delay; timeouts show as full-height red spikes so
 // node stability is legible at a glance.
-export function LatencyChart({ history, checkInterval }: LatencyChartProps) {
-  const bars = history.slice(-CAP);
-  const positives = bars.filter((v) => v > 0);
+export function latencyBars(
+  history: readonly number[],
+  timestamps: readonly string[] | undefined,
+  interval: number,
+  now: number,
+) {
+  if (!timestamps || timestamps.length !== history.length) return history.slice(-CAP);
+  const slots = Array<number | undefined>(CAP).fill(undefined);
+  // A timeout takes precedence over successes in the same interval.
+  timestamps.forEach((time, index) => {
+    const age = now - Date.parse(time);
+    if (!Number.isFinite(age) || age < -5000) return;
+    const slot = CAP - 1 - Math.floor(Math.max(0, age) / (interval * 1000));
+    if (slot >= 0 && slots[slot] !== 0) slots[slot] = history[index];
+  });
+  return slots.some((v) => v !== undefined) ? slots : [];
+}
+
+export function LatencyChart({ history, timestamps, checkInterval }: LatencyChartProps) {
+  const bars = latencyBars(history, timestamps, checkInterval, Date.now());
+  const positives = bars.filter((v): v is number => v !== undefined && v > 0);
   const peak = positives.length > 0 ? Math.max(...positives) : 0;
   const max = peak > 0 ? peak : 1;
   const firstAccent = Math.max(0, bars.length - RECENT);

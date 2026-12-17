@@ -20,6 +20,7 @@ import {
 import { env } from "../../config/env.js";
 import type { Db } from "../../db/client.js";
 import { excludedNodes, sources } from "../../db/schema.js";
+import { withLatencyHistory } from "../../live/latency-history.js";
 import { operationalLog } from "../../log.js";
 import { groupNameFor, resolveChannelProxies } from "../channels/pool.js";
 import { resolveMatcherDomains } from "../channels/presets.js";
@@ -714,8 +715,9 @@ export async function listNodes(db: Db): Promise<NodeView> {
   // Report each node's latency for the URL the active (Default) policy decides on,
   // not whatever probe last landed in mihomo's shared history.
   const { url: testUrl } = policyProbe(readDefaultPolicy(db));
+  const raw = await getProxies();
   const view = mergeDbInventory(
-    toNodeView(await getProxies(), meta, testUrl),
+    withLatencyHistory(db, toNodeView(raw, meta, testUrl), raw, testUrl),
     dbProxies,
     meta,
     getExcludedSet(db),

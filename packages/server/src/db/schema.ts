@@ -711,3 +711,10 @@ export const domainRuleOwnership = sqliteTable(
     index("domain_rule_ownership_operation_idx").on(t.operationId),
   ],
 );
+
+// Bounded display history. Never use these cached samples for routing.
+export const latencyHistory = sqliteTable("latency_history", {
+  series: text("series").primaryKey(),
+  samples: text("samples", { mode: "json" }).$type<{ time: string; delay: number }[]>().notNull(),
+  latest: integer("latest").notNull(),
+});

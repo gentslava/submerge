@@ -20,6 +20,7 @@ import {
   toNodeView,
 } from "../modules/nodes/service.js";
 import { LiveHub } from "./hub.js";
+import { withLatencyHistory } from "./latency-history.js";
 import { Prober } from "./prober.js";
 
 // The internal pulse. Reading mihomo state must stay fast regardless of the
@@ -50,7 +51,8 @@ export const liveHub = new LiveHub({
     // last probe by any URL — same as the tRPC list path (nodes/service.listNodes).
     const { url: testUrl } = policyProbe(readDefaultPolicy(db));
     const view = prober.fillLastKnown(toNodeView(raw, meta, testUrl));
-    return mergeDbInventory(view, dbProxies, meta, getExcludedSet(db));
+    const enriched = withLatencyHistory(db, view, raw, testUrl);
+    return mergeDbInventory(enriched, dbProxies, meta, getExcludedSet(db));
   },
   streamTraffic,
   getInterval: () => PULSE_MS,

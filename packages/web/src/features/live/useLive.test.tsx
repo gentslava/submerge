@@ -84,11 +84,34 @@ describe("useLive Traffic dashboard integration", () => {
       },
     });
     expect(result.current.totals).toEqual({ up: 1_000, down: 2_000 });
-    expect(result.current.latency).toEqual([40, 42]);
+
     expect(mocks.setQueryData).toHaveBeenCalledWith(["nodes", "list"], expect.any(Object));
 
     const cleanupCount = mocks.unsubscribe.mock.calls.length;
     unmount();
     expect(mocks.unsubscribe).toHaveBeenCalledTimes(cleanupCount + 1);
   });
+});
+
+it("shows a complete replacement series, including repeated values, on the same node", () => {
+  renderHook(() => useLive());
+  const send = (history: number[]) =>
+    act(() =>
+      mocks.observer?.onData({
+        data: {
+          type: "nodeUpdate",
+          view: {
+            now: "A",
+            autoNow: null,
+            all: [{ name: "A", type: "vless", delay: 42, history }],
+          },
+        },
+      }),
+    );
+  send([42]);
+  send([42, 42, 0, 42]);
+  expect(mocks.setQueryData).toHaveBeenLastCalledWith(
+    ["nodes", "list"],
+    expect.objectContaining({ all: [expect.objectContaining({ history: [42, 42, 0, 42] })] }),
+  );
 });

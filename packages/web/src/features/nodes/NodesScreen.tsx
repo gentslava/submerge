@@ -24,7 +24,7 @@ import { SpeedTestProvider } from "./SpeedTestContext";
 export function NodesScreen() {
   const trpc = useTRPC();
   const qc = useQueryClient();
-  const { latency, totals } = useLiveState();
+  const { totals } = useLiveState();
 
   const nodesQuery = useQuery(trpc.nodes.list.queryOptions());
   const sourcesQuery = useQuery(trpc.sources.list.queryOptions());
@@ -154,7 +154,6 @@ export function NodesScreen() {
             all={all}
             sources={sourcesQuery.data ?? []}
             totals={totals}
-            latency={latency}
             pingingNames={pingingNames}
             selectPending={select.isPending}
             onSelect={(name) => select.mutate({ group: "PROXY", name })}
@@ -182,7 +181,6 @@ function Body({
   all,
   sources,
   totals,
-  latency,
   pingingNames,
   selectPending,
   onSelect,
@@ -200,7 +198,6 @@ function Body({
   all: NodeItem[];
   sources: Source[];
   totals: ReturnType<typeof useLiveState>["totals"];
-  latency: ReturnType<typeof useLiveState>["latency"];
   pingingNames: Set<string>;
   selectPending: boolean;
   onSelect: (name: string) => void;
@@ -228,7 +225,6 @@ function Body({
         autoNow={autoNow}
         all={all}
         totals={totals}
-        latency={latency}
         checkInterval={checkIntervalSec}
       />
 

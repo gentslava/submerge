@@ -969,8 +969,9 @@ describe("listNodes", () => {
         type: "vless",
         delay: 50,
         udp: true,
-        history: [50],
-        historyTimestamps: ["t"],
+        // Shared history can inform current delay but cannot populate the URL-specific chart.
+        history: [],
+        historyTimestamps: [],
       },
       { name: "B", type: "vless", delay: null, history: [] },
       { name: "C", type: "vless", delay: 0, history: [0], historyTimestamps: ["t"] },
@@ -1098,6 +1099,45 @@ describe("toNodeView per-URL latency (extra)", () => {
     ]);
   });
 
+  it("keeps active check history across HTTP refetches and switches", async () => {
+    const db = freshDb();
+    const now = Date.now();
+    let active = "A";
+    let history = [{ time: new Date(now - 10000).toISOString(), delay: 42 }];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        json({
+          proxies: {
+            PROXY: { name: "PROXY", type: "Selector", now: active, all: ["A", "B"], history: [] },
+            A: {
+              name: "A",
+              type: "vless",
+              history: [],
+              extra: { [DEFAULT_AUTO_TEST_URL]: { history } },
+            },
+            B: {
+              name: "B",
+              type: "vless",
+              history: [],
+              extra: {
+                [DEFAULT_AUTO_TEST_URL]: {
+                  history: [{ time: new Date(now).toISOString(), delay: 99 }],
+                },
+              },
+            },
+          },
+        }),
+      ),
+    );
+    await listNodes(db);
+    active = "B";
+    history = [{ time: new Date(now).toISOString(), delay: 0 }];
+    expect((await listNodes(db)).all[1]?.history).toEqual([99]);
+    active = "A";
+    expect((await listNodes(db)).all[0]?.history).toEqual([42, 0]);
+  });
+
   it("threads the default policy's test URL through listNodes", async () => {
     vi.stubGlobal(
       "fetch",
@@ -1110,7 +1150,10 @@ describe("toNodeView per-URL latency (extra)", () => {
               type: "vless",
               history: [{ time: "t", delay: 999 }],
               extra: {
-                [DEFAULT_AUTO_TEST_URL]: { alive: true, history: [{ time: "t", delay: 42 }] },
+                [DEFAULT_AUTO_TEST_URL]: {
+                  alive: true,
+                  history: [{ time: new Date().toISOString(), delay: 42 }],
+                },
               },
             },
           },
