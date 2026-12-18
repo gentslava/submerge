@@ -488,9 +488,7 @@ function providerEntries(provider: ActiveRuleProvider): string[] | null {
 }
 
 type ClassicalEntry =
-  | { status: "rule"; rule: ActiveDomainRule }
-  | { status: "irrelevant" }
-  | { status: "incomplete" };
+  { status: "rule"; rule: ActiveDomainRule } | { status: "irrelevant" } | { status: "incomplete" };
 
 const TARGET_IP_RULES = new Set(["GEOIP", "IP-ASN", "IP-CIDR", "IP-CIDR6", "IP-SUFFIX"]);
 const SOURCE_IP_RULES = new Set(["SRC-GEOIP", "SRC-IP-ASN", "SRC-IP-CIDR", "SRC-IP-SUFFIX"]);

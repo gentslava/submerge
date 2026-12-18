@@ -13,11 +13,7 @@ export interface DomainFilterPolicy {
 }
 
 export type DomainExclusionReason =
-  | "excluded-tld"
-  | "never-add-domain"
-  | "never-add-suffix"
-  | "telemetry-pattern"
-  | "invalid-policy";
+  "excluded-tld" | "never-add-domain" | "never-add-suffix" | "telemetry-pattern" | "invalid-policy";
 
 export type SiteUnavailableReason = "public-suffix" | "non-widenable-suffix";
 

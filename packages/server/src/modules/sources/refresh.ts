@@ -31,12 +31,7 @@ export function isRefreshableSource(kind: SourceKind, subUrl: string | null): bo
 
 export type SourceRefreshTrigger = "manual" | "scheduled" | "enable";
 export type SourceRefreshStage =
-  | "fetch"
-  | "decode"
-  | "validate"
-  | "database"
-  | "config-write"
-  | "unknown";
+  "fetch" | "decode" | "validate" | "database" | "config-write" | "unknown";
 
 export class SourceRefreshStageError extends Error {
   readonly stage: SourceRefreshStage;

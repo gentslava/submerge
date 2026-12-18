@@ -9,8 +9,7 @@ import {
 import { sameProxy } from "../../lib/proxy-identity.js";
 
 export type TopLevelEntry =
-  | { kind: "single"; proxy: ProxyConfig }
-  | { kind: "group"; base: string; members: ProxyConfig[] };
+  { kind: "single"; proxy: ProxyConfig } | { kind: "group"; base: string; members: ProxyConfig[] };
 
 // Group raw proxies by exact name (pre-dedupe). Within a same-name set, drop
 // true duplicates with an identical full config. A name with ≥2 distinct profiles
