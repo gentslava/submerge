@@ -314,3 +314,71 @@ describe("ControllerRegistry", () => {
     expect(() => h.registry.reset("ch1")).not.toThrow();
   });
 });
+
+it("keeps optimal responsive during a slow fallback and discards removed work", async () => {
+  const h = harness();
+  setChannels(h, [
+    channel("slow", false, stickyPolicy()),
+    channel("default", true, { kind: "optimal", testUrl: "https://probe", intervalSec: 10 }),
+  ]);
+  setGroup(h, "ch-slow", ["X"]);
+  setGroup(h, "AUTO", ["A", "B"], "A");
+  h.proxies.A = { name: "A", type: "vless", history: [{ time: "t", delay: 0 }] };
+  h.proxies.B = { name: "B", type: "vless", history: [{ time: "t", delay: 90 }] };
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let probes = 0;
+  const registry = new ControllerRegistry({
+    listChannels: () => h.channelsList,
+    fetchProxies: async () => ({ proxies: h.proxies }),
+    probe: async () => {
+      probes++;
+      await pending;
+      return 20;
+    },
+    select: async (group, name) => {
+      h.selected.push({ group, name });
+    },
+    clearFixed: async () => {},
+    persistReason: () => {},
+    now: () => h.clock.t,
+  });
+  const first = registry.runOnce({ backgroundProbes: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(h.selected).toEqual([{ group: "AUTO", name: "B" }]);
+  await first;
+  h.clock.t += 61000;
+  await registry.runOnce({ backgroundProbes: true });
+  expect(probes).toBe(1);
+  setChannels(h, []);
+  await registry.runOnce();
+  finish();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(h.selected.some((s) => s.group === "ch-slow")).toBe(false);
+});
+
+it("does not log a superseded selection after policy reset", async () => {
+  const h = harness();
+  setGroup(h, "ch-slow", ["X"]);
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const registry = new ControllerRegistry({
+    listChannels: () => [channel("slow", false, stickyPolicy())],
+    fetchProxies: async () => ({ proxies: h.proxies }),
+    probe: async () => 20,
+    select: async () => pending,
+    clearFixed: async () => {},
+    persistReason: () => {},
+    now: () => 0,
+  });
+  await registry.runOnce({ backgroundProbes: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  registry.reset("slow");
+  finish();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(registry.recent()).toEqual([]);
+});

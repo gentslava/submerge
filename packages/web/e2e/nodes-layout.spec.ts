@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { expectNoDocumentOverflow, installTrpcFixture } from "./fixtures";
+import { defaultChannelFixture, expectNoDocumentOverflow, installTrpcFixture } from "./fixtures";
 
 const primaryNodeName = "Амстердам — основной маршрут";
 
@@ -249,4 +249,49 @@ test("active latency keeps timed gaps, repeated checks and timeouts after reload
     await expectNoDocumentOverflow(page);
   }
   await page.screenshot({ path: testInfo.outputPath("nodes-dark.png") });
+});
+
+test("regular latency checks stay contiguous across clock boundaries", async ({
+  page,
+}, testInfo) => {
+  const now = Date.UTC(2026, 11, 18, 4);
+  await page.clock.setFixedTime(now);
+  const channel = {
+    ...defaultChannelFixture,
+    policy: { kind: "optimal", testUrl: "https://probe.test", intervalSec: 10 },
+  };
+  await installTrpcFixture(page, {
+    "channels.get": channel,
+    "channels.list": [channel],
+    "nodes.list": {
+      ...scrollableNodesList,
+      now: "AUTO",
+      all: [
+        {
+          ...scrollableNodesList.all[0],
+          delay: 252,
+          history: Array.from({ length: 40 }, (_, i) => (i === 26 ? 344 : 250 + (i % 7))),
+          historyTimestamps: Array.from({ length: 40 }, (_, i) =>
+            new Date(now - (39 - i) * 10000 + (i % 2 ? -90 : 110)).toISOString(),
+          ),
+        },
+      ],
+    },
+  });
+  for (const width of [1440, 1024, 768, 425, 390, 320]) {
+    await page.setViewportSize({ width, height: 1024 });
+    await page.goto("/");
+    const track = page.getByTestId("latency-chart").locator(".latency-chart-track");
+    await expect(track.locator(".group")).toHaveCount(40);
+    await expectNoDocumentOverflow(page);
+    if (width === 1440) {
+      await expect(page.getByTestId("latency-chart")).toContainText("−7 мин");
+      await page.screenshot({ path: testInfo.outputPath("cadence-dark.png") });
+      await page.emulateMedia({ colorScheme: "light" });
+      await expect(page.locator("html")).not.toHaveClass(/dark/);
+      await expect(track.locator(".group")).toHaveCount(40);
+      await page.screenshot({ path: testInfo.outputPath("cadence-light.png") });
+      await page.emulateMedia({ colorScheme: "dark" });
+    }
+  }
 });

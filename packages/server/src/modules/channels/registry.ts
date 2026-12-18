@@ -21,6 +21,8 @@ export interface RegistryDeps {
 // break throttling/hold-window behavior across polls.
 interface ChannelBox {
   current: ProxyChannel;
+  busy?: boolean;
+  cancelled?: boolean;
 }
 
 // Ticks one ChannelController per channel, every poll. Each channel gets its own
@@ -34,29 +36,49 @@ export class ControllerRegistry {
   constructor(private deps: RegistryDeps) {}
 
   private controllerFor(channel: ProxyChannel): ChannelController {
-    const box = this.boxes.get(channel.id);
-    if (box) box.current = channel;
-    else this.boxes.set(channel.id, { current: channel });
-
+    const box = this.boxes.get(channel.id) ?? { current: channel };
+    box.current = channel;
+    this.boxes.set(channel.id, box);
     const existing = this.controllers.get(channel.id);
     if (existing) return existing;
 
-    const readChannel = (): ProxyChannel => this.boxes.get(channel.id)?.current ?? channel;
+    const checkCurrent = () => {
+      if (box.cancelled || this.boxes.get(channel.id) !== box) {
+        throw new Error("Channel tick superseded");
+      }
+    };
+    const readChannel = () => box.current;
     const ctrl = new ChannelController({
       readChannel,
       group: groupNameFor(channel),
-      probe: this.deps.probe,
-      select: this.deps.select,
-      clearFixed: this.deps.clearFixed,
+      probe: async (name, url) => {
+        checkCurrent();
+        const result = await this.deps.probe(name, url);
+        checkCurrent();
+        return result;
+      },
+      select: async (group, name) => {
+        checkCurrent();
+        await this.deps.select(group, name);
+        checkCurrent();
+      },
+      clearFixed: async (group) => {
+        checkCurrent();
+        await this.deps.clearFixed(group);
+        checkCurrent();
+      },
       ...(this.deps.bandwidthOf ? { bandwidthOf: this.deps.bandwidthOf } : {}),
-      persistReason: (reason, at) => this.deps.persistReason(channel.id, reason, at),
+      persistReason: (reason, at) => {
+        checkCurrent();
+        this.deps.persistReason(channel.id, reason, at);
+      },
       now: this.deps.now,
     });
     this.controllers.set(channel.id, ctrl);
     return ctrl;
   }
 
-  async runOnce(): Promise<void> {
+  async runOnce({ backgroundProbes = false } = {}): Promise<void> {
     const chs = this.deps.listChannels();
     // A disabled non-default channel is excluded from control entirely — it must
     // not be ticked/pinned. The Default always runs regardless of its own
@@ -64,27 +86,6 @@ export class ControllerRegistry {
     const active = chs
       .filter((ch): ch is ProxyChannel => ch.target === "proxy")
       .filter((ch) => ch.isDefault || ch.enabled);
-    if (active.length === 0) {
-      this.controllers.clear();
-      this.boxes.clear();
-      return;
-    }
-    const px = (await this.deps.fetchProxies()).proxies;
-    for (const ch of active) {
-      const ctrl = this.controllerFor(ch);
-      const group = groupNameFor(ch);
-      // Measure each node on the URL this channel's policy decides on, so the
-      // decision-log delta agrees with the node cards (nodes/service.toNodeView).
-      const view = toGroupView(px, group, policyProbe(ch.policy).url);
-      // The group's leftover manual pin (mihomo's `fixed`), if any — the speed
-      // controller clears it so an accidental pin can't freeze the latency race.
-      const fixed = px[group]?.fixed ?? null;
-      try {
-        await ctrl.tick(view, fixed);
-      } catch {
-        // Best-effort: a throwing channel must not stop the others this poll.
-      }
-    }
     // Drop cached controllers (and their boxes) for channels that are no longer
     // live — removed OR disabled — so a re-created/re-enabled channel with the
     // same id starts from a fresh controller rather than resurrecting stale
@@ -96,6 +97,43 @@ export class ControllerRegistry {
         this.boxes.delete(id);
       }
     }
+    if (!active.length) return;
+    const px = (await this.deps.fetchProxies()).proxies;
+    for (const ch of active) {
+      const pending = this.boxes.get(ch.id);
+      if (pending?.busy) {
+        if (JSON.stringify(pending.current.policy) !== JSON.stringify(ch.policy))
+          pending.cancelled = true;
+        continue;
+      }
+      const ctrl = this.controllerFor(ch);
+      const box = this.boxes.get(ch.id);
+      if (!box) continue;
+      const group = groupNameFor(ch);
+      // Measure each node on the URL this channel's policy decides on, so the
+      // decision-log delta agrees with the node cards (nodes/service.toNodeView).
+      const view = toGroupView(px, group, policyProbe(ch.policy).url);
+      // The group's leftover manual pin (mihomo's `fixed`), if any — the speed
+      // controller clears it so an accidental pin can't freeze the latency race.
+      const fixed = px[group]?.fixed ?? null;
+      // A sticky/manual fallback can take dozens of network round trips.
+      // Skip overlapping pulses instead of queuing stale snapshots.
+      box.busy = true;
+      const tick = ctrl
+        .tick(view, fixed)
+        .catch(() => {
+          // Isolate failures and obsolete ticks from other channels.
+        })
+        .finally(() => {
+          box.busy = false;
+          if (box.cancelled) {
+            ctrl.reset();
+            box.cancelled = false;
+          }
+        });
+      if (!backgroundProbes || (ch.policy.kind !== "sticky" && ch.policy.kind !== "manual"))
+        await tick;
+    }
   }
 
   recent(): DecisionEntry[] {
@@ -105,6 +143,8 @@ export class ControllerRegistry {
   }
 
   reset(channelId: string): void {
+    const box = this.boxes.get(channelId);
+    if (box?.busy) box.cancelled = true;
     this.controllers.get(channelId)?.reset();
   }
 }

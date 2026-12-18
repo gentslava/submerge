@@ -36,11 +36,18 @@ export function latencyBars(
 ) {
   if (!timestamps || timestamps.length !== history.length) return history.slice(-CAP);
   const slots = Array<number | undefined>(CAP).fill(undefined);
+  // Keep the phase of the latest valid check as the window moves. A few
+  // milliseconds of jitter must not merge two adjacent scheduled checks.
+  const step = interval * 1000;
+  const latest = Math.max(...timestamps.map(Date.parse).filter((t) => t <= now + 5000));
+  if (!Number.isFinite(latest)) return [];
+  const offset = Math.floor(Math.max(0, now - latest) / step);
   // A timeout takes precedence over successes in the same interval.
   timestamps.forEach((time, index) => {
     const age = now - Date.parse(time);
     if (!Number.isFinite(age) || age < -5000) return;
-    const slot = CAP - 1 - Math.floor(Math.max(0, age) / (interval * 1000));
+    if (age >= CAP * step) return;
+    const slot = CAP - 1 - offset - Math.round((latest - Date.parse(time)) / step);
     if (slot >= 0 && slots[slot] !== 0) slots[slot] = history[index];
   });
   return slots.some((v) => v !== undefined) ? slots : [];

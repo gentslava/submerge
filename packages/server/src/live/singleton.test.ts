@@ -80,7 +80,7 @@ describe("live singleton wiring", () => {
     expect(observe.mock.calls[0]?.[0]).toHaveProperty("proxies.PROXY");
   });
 
-  it("afterView runs the controllers first, then a prober tick", async () => {
+  it("afterView starts the sweep without waiting for slow fallback probes", async () => {
     const { liveHub, prober, registryRunOnce } = await load();
     const order: string[] = [];
     registryRunOnce.mockImplementation(async () => {
@@ -90,6 +90,7 @@ describe("live singleton wiring", () => {
       order.push("prober");
     });
     await liveHub.pollOnce();
+    expect(registryRunOnce).toHaveBeenCalledWith({ backgroundProbes: true });
     expect(order).toEqual(["controller", "prober"]);
     expect(tick).toHaveBeenCalledTimes(1);
   });

@@ -918,13 +918,17 @@
 
 .nodes-auto-param-content {
   display: grid;
-  grid-template-columns: minmax(9rem, 11rem) minmax(0, 1fr);
+  grid-template-columns: min(50%, 11rem) minmax(0, 1fr);
   align-items: baseline;
   gap: 1rem;
 }
 
 .nodes-auto-param-content > :first-child {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+.nodes-auto-param-fixed .nodes-auto-param-content > :last-child {
+  overflow-wrap: anywhere;
 }
 
 /* The URL is allowed to consume the flexible cell, never its neighbour. The

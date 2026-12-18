@@ -31,7 +31,7 @@ function resp(
 const T0 = 1_000_000_000_000; // fixed "now" for deterministic staleness math
 
 function makeProber(over: { intervalSec?: number; nowMs?: () => number } = {}) {
-  const probe = vi.fn(async () => ({}));
+  const probe = vi.fn(async (_name: string) => ({}));
   const prober = new Prober({
     probe,
     getProbeConfig: () => ({ url: "https://t/check", intervalSec: over.intervalSec ?? 60 }),
@@ -303,4 +303,21 @@ it("prioritizes the selected physical member inside a group", async () => {
   prober.observe(snapshot);
   await prober.tick("Y");
   expect(probe.mock.calls[0]).toEqual(["Y", PROBE_URL]);
+});
+
+it("sweeps standby nodes start-to-start despite response time and pulse jitter", async () => {
+  let now = T0;
+  const { prober, probe } = makeProber({ intervalSec: 10, nowMs: () => now });
+  const names = ["A", "B", "C", "D"];
+  const times: Record<string, string> = {};
+  for (const offset of [0, 5000, 9980, 14990, 20010, 25000]) {
+    now = T0 + offset;
+    prober.observe(resp(names, times));
+    probe.mockClear();
+    await prober.tick("A");
+    expect(probe).toHaveBeenCalledTimes(2);
+    for (const [name] of probe.mock.calls) {
+      times[name] = new Date(now + 260).toISOString();
+    }
+  }
 });

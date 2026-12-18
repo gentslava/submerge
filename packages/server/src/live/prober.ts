@@ -116,9 +116,17 @@ export class Prober {
     const isStale = (n: string) => {
       const seen = this.lastSeen.get(n) ?? Number.NEGATIVE_INFINITY;
       const tried = this.lastAttempt.get(n) ?? Number.NEGATIVE_INFINITY;
-      // An active probe completed within its deadline. Count start-to-start
+      // Count our own completed probes start-to-start across the fleet
       // so a 300 ms response doesn't cost another entire five-second pulse.
-      if (n === priority && seen <= tried + 3000) return tried <= now - staleMs;
+      if (
+        seen >= tried &&
+        Number.isFinite(tried) &&
+        seen <= tried + 3000 &&
+        this.lastDelay.get(n)
+      ) {
+        return tried <= now - staleMs + Math.min(500, this.deps.pulseMs / 10);
+      }
+      if (seen <= tried + 3000) return tried <= now - staleMs;
       return Math.max(seen, tried) <= now - staleMs;
     };
     // Dynamic term = nodes-per-pulse needed to sweep the whole fleet within staleMs;
