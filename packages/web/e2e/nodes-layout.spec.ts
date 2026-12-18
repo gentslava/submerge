@@ -219,7 +219,7 @@ test("compact header menu closes on an outside pointer press", async ({ page }) 
   await expect(page.getByRole("button", { name: "Пинг всех" })).toBeHidden();
 });
 
-test("active latency keeps timed gaps, repeated checks and timeouts after reload", async ({
+test("active latency keeps consecutive checks and timeouts after reload", async ({
   page,
 }, testInfo) => {
   const now = Date.UTC(2026, 11, 17, 12);
@@ -231,7 +231,7 @@ test("active latency keeps timed gaps, repeated checks and timeouts after reload
         {
           ...scrollableNodesList.all[0],
           history: [42, 42, 0, 42],
-          historyTimestamps: [5, 4, 2, 0].map((slot) =>
+          historyTimestamps: [15, 4, 2, 0].map((slot) =>
             new Date(now - slot * 300_000).toISOString(),
           ),
         },
@@ -244,14 +244,14 @@ test("active latency keeps timed gaps, repeated checks and timeouts after reload
   for (let i = 0; i < 2; i++) {
     if (i) await page.reload();
     await expect(track.locator(".group")).toHaveCount(4);
-    await expect(track.locator(":scope > div").nth(37)).toContainText("таймаут");
-    await expect(track.locator(":scope > div").nth(36)).toHaveText("");
+    await expect(track.locator(":scope > div").nth(38)).toContainText("таймаут");
+    await expect(track.locator(":scope > div").nth(36)).toHaveText("42 ms");
     await expectNoDocumentOverflow(page);
   }
   await page.screenshot({ path: testInfo.outputPath("nodes-dark.png") });
 });
 
-test("regular latency checks stay contiguous across clock boundaries", async ({
+test("all forty checks stay contiguous despite delayed and clustered results", async ({
   page,
 }, testInfo) => {
   const now = Date.UTC(2026, 11, 18, 4);
@@ -272,7 +272,7 @@ test("regular latency checks stay contiguous across clock boundaries", async ({
           delay: 252,
           history: Array.from({ length: 40 }, (_, i) => (i === 26 ? 344 : 250 + (i % 7))),
           historyTimestamps: Array.from({ length: 40 }, (_, i) =>
-            new Date(now - (39 - i) * 10000 + (i % 2 ? -90 : 110)).toISOString(),
+            new Date(now - (39 - i) * 15000 + (i % 2 ? -7000 : 7000)).toISOString(),
           ),
         },
       ],
@@ -285,7 +285,7 @@ test("regular latency checks stay contiguous across clock boundaries", async ({
     await expect(track.locator(".group")).toHaveCount(40);
     await expectNoDocumentOverflow(page);
     if (width === 1440) {
-      await expect(page.getByTestId("latency-chart")).toContainText("−7 мин");
+      await expect(page.getByTestId("latency-chart")).toContainText("−10 мин");
       await page.screenshot({ path: testInfo.outputPath("cadence-dark.png") });
       await page.emulateMedia({ colorScheme: "light" });
       await expect(page.locator("html")).not.toHaveClass(/dark/);

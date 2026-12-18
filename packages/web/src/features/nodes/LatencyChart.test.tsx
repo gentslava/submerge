@@ -1,16 +1,26 @@
+import { render } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { latencyBars } from "./LatencyChart";
+import { LatencyChart } from "./LatencyChart";
 
-it("keeps empty intervals and repeated values and ignores expired checks", () => {
-  const now = Date.now();
-  const timestamps = [401, 31, 21, 1].map((age) => new Date(now - age * 1000).toISOString());
-  const bars = latencyBars([99, 42, 42, 0], timestamps, 10, now);
-  expect(bars.slice(-4)).toEqual([42, 42, undefined, 0]);
-  expect(bars).not.toContain(99);
+it("renders one column per result across long pauses and near-simultaneous checks", () => {
+  const timestamps = [1800, 50, 49, 48, 1].map((age) =>
+    new Date(Date.now() - age * 1000).toISOString(),
+  );
+  const { container } = render(
+    <LatencyChart history={[42, 0, 42, 42, 0]} timestamps={timestamps} />,
+  );
+  expect([...container.querySelectorAll(".group")].map((el) => el.textContent)).toEqual([
+    "42 ms",
+    "таймаут",
+    "42 ms",
+    "42 ms",
+    "таймаут",
+  ]);
+  expect(container.querySelector(".latency-chart-axis")?.textContent).toContain("−30 мин");
 });
-
-it("does not invent gaps as checks straddle a moving bucket boundary", () => {
-  const now = Date.now();
-  const times = [30.1, 19.9, 10.1, 0.1].map((age) => new Date(now - age * 1000).toISOString());
-  expect(latencyBars([42, 43, 44, 45], times, 10, now).slice(-4)).toEqual([42, 43, 44, 45]);
+it("limits the chart to the last 40 results even without timestamps", () => {
+  const { container } = render(<LatencyChart history={[999, ...Array(40).fill(0)]} />);
+  expect(container.querySelectorAll(".bg-timeout")).toHaveLength(40);
+  expect(container.textContent).not.toContain("999");
+  expect(container.textContent).not.toContain("нет данных");
 });

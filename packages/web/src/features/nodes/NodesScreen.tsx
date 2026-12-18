@@ -1,6 +1,5 @@
 import {
   type ChannelPolicy,
-  DEFAULT_AUTO_TEST_INTERVAL,
   DEFAULT_SPEED_POLICY,
   type NodeItem,
   type Source,
@@ -30,15 +29,7 @@ export function NodesScreen() {
   const sourcesQuery = useQuery(trpc.sources.list.queryOptions());
   const channelQuery = useQuery(trpc.channels.get.queryOptions());
 
-  // The Default channel's policy (Settings → Авто-выбор узла) — drives the strategy
-  // card's params and the active-node chart's check cadence. `manual` has no probe
-  // interval of its own, so the chart uses the engine default for its check cadence.
   const policy: ChannelPolicy = channelQuery.data?.policy ?? DEFAULT_SPEED_POLICY;
-  const chartCheckIntervalSec =
-    policy.kind === "manual" ? DEFAULT_AUTO_TEST_INTERVAL : Math.max(1, policy.intervalSec);
-  // Honest header copy: unlike the chart cadence above, the header must not imply a
-  // periodic check exists when the policy is `manual` (or the channel hasn't loaded
-  // yet) — omit the interval entirely instead of showing a substitute value.
   const rawPolicy = channelQuery.data?.policy;
   const headerCheckIntervalSec =
     rawPolicy && "intervalSec" in rawPolicy ? rawPolicy.intervalSec : null;
@@ -150,7 +141,6 @@ export function NodesScreen() {
             autoNow={autoNow}
             isAuto={isAuto}
             policy={policy}
-            checkIntervalSec={chartCheckIntervalSec}
             all={all}
             sources={sourcesQuery.data ?? []}
             totals={totals}
@@ -177,7 +167,6 @@ function Body({
   autoNow,
   isAuto,
   policy,
-  checkIntervalSec,
   all,
   sources,
   totals,
@@ -194,7 +183,6 @@ function Body({
   autoNow: string | null;
   isAuto: boolean;
   policy: ChannelPolicy;
-  checkIntervalSec: number;
   all: NodeItem[];
   sources: Source[];
   totals: ReturnType<typeof useLiveState>["totals"];
@@ -220,13 +208,7 @@ function Body({
         lastDecision={lastDecision}
       />
 
-      <ActiveNodeCard
-        now={now}
-        autoNow={autoNow}
-        all={all}
-        totals={totals}
-        checkInterval={checkIntervalSec}
-      />
+      <ActiveNodeCard now={now} autoNow={autoNow} all={all} totals={totals} />
 
       <div className="flex items-center justify-between px-0.5 pt-1">
         <h2 className="nodes-list-title text-label font-semibold text-text-primary">Все узлы</h2>

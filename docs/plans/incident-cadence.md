@@ -23,3 +23,12 @@ Base 2256c90. See [sampling cadence](../specs/incident-cadence.md).
    still allow occasional longer intervals. No manufactured history.
 4. After rollout, verify actual timestamp deltas on the active and standby
    series once a full 400-second window of fresh samples has accumulated.
+
+## Follow-up verification of check order
+
+The sequence requirement supersedes empty time bins. Verify all 40 checks
+remain visible when spaced 1 and 29 seconds apart at a nominal ten-second
+interval. Verify adjacent repeated values and timeouts across reloads,
+an all-timeout series, and a rolling cap without timestamps. The end labels
+use actual times. Compare the deployed chart columns with the active API
+series, then check the same series after the initial window has rolled.

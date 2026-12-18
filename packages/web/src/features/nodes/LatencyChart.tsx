@@ -3,9 +3,6 @@ interface LatencyChartProps {
   // Timeouts are kept and rendered as failure spikes.
   history: readonly number[];
   timestamps?: readonly string[] | undefined;
-  // Seconds between checks (the AUTO group's url-test interval) — drives the time axis,
-  // since each bar is one check.
-  checkInterval: number;
 }
 
 const MIN_BAR = 4; // px, so a tiny value still shows a sliver
@@ -25,51 +22,24 @@ function agoLabel(seconds: number): string {
   return seconds <= 0 ? "сейчас" : `−${durationLabel(seconds)}`;
 }
 
-// A latency bar chart for the active node, fed by mihomo's recorded history.
-// Successful round-trips scale by delay; timeouts show as full-height red spikes so
-// node stability is legible at a glance.
-export function latencyBars(
-  history: readonly number[],
-  timestamps: readonly string[] | undefined,
-  interval: number,
-  now: number,
-) {
-  if (!timestamps || timestamps.length !== history.length) return history.slice(-CAP);
-  const slots = Array<number | undefined>(CAP).fill(undefined);
-  // Keep the phase of the latest valid check as the window moves. A few
-  // milliseconds of jitter must not merge two adjacent scheduled checks.
-  const step = interval * 1000;
-  const latest = Math.max(...timestamps.map(Date.parse).filter((t) => t <= now + 5000));
-  if (!Number.isFinite(latest)) return [];
-  const offset = Math.floor(Math.max(0, now - latest) / step);
-  // A timeout takes precedence over successes in the same interval.
-  timestamps.forEach((time, index) => {
-    const age = now - Date.parse(time);
-    if (!Number.isFinite(age) || age < -5000) return;
-    if (age >= CAP * step) return;
-    const slot = CAP - 1 - offset - Math.round((latest - Date.parse(time)) / step);
-    if (slot >= 0 && slots[slot] !== 0) slots[slot] = history[index];
-  });
-  return slots.some((v) => v !== undefined) ? slots : [];
-}
-
-export function LatencyChart({ history, timestamps, checkInterval }: LatencyChartProps) {
-  const bars = latencyBars(history, timestamps, checkInterval, Date.now());
-  const positives = bars.filter((v): v is number => v !== undefined && v > 0);
-  const peak = positives.length > 0 ? Math.max(...positives) : 0;
-  const max = peak > 0 ? peak : 1;
+// Time is metadata only. Two results in one second are two distinct checks.
+export function LatencyChart({ history, timestamps }: LatencyChartProps) {
+  const bars = history.slice(-CAP);
+  const times = timestamps?.length === history.length ? timestamps.slice(-CAP) : [];
+  const oldest = Date.parse(times[0] ?? "");
+  const latest = Date.parse(times.at(-1) ?? "");
+  const peak = Math.max(0, ...bars);
+  const max = peak || 1;
   const firstAccent = Math.max(0, bars.length - RECENT);
-  // The chart is a fixed time window: all CAP slots × the check interval, back from now.
-  // The labels reflect the whole frame, NOT how many bars are filled yet (e.g. 40 slots ×
-  // 300 s ≈ 3.3 ч; halve the check interval → halve the window).
-  const windowSeconds = CAP * checkInterval;
-  const spanLabel = agoLabel(windowSeconds);
+  const spanLabel =
+    bars.length > 1 && Number.isFinite(oldest) ? agoLabel((Date.now() - oldest) / 1000) : "";
+  const lastLabel = Number.isFinite(latest) ? new Date(latest).toLocaleTimeString("ru-RU") : "";
 
   return (
     <div data-testid="latency-chart" className="latency-chart flex w-full flex-col gap-2.5">
       <div className="latency-chart-peak hidden items-center justify-end">
         <span className="font-mono text-fine text-text-tertiary">
-          {peak > 0 ? `пик ${peak} ms` : "нет данных"}
+          {peak > 0 ? `пик ${peak} ms` : bars.length ? "таймауты" : "нет данных"}
         </span>
       </div>
 
@@ -104,8 +74,12 @@ export function LatencyChart({ history, timestamps, checkInterval }: LatencyChar
                 ? "bg-accent"
                 : "bg-chart-track";
             return (
-              // biome-ignore lint/suspicious/noArrayIndexKey: fixed CAP-length window — the column position IS the identity
-              <div key={slot} className="group relative flex flex-1 items-end">
+              <div
+                // biome-ignore lint/suspicious/noArrayIndexKey: each column has a fixed position
+                key={slot}
+                className="group relative flex flex-1 items-end"
+                data-checked-at={times[idx]}
+              >
                 <div className={`w-full rounded-sm ${color}`} style={{ height }} />
                 <span className="pointer-events-none absolute -top-5 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded bg-elevated px-1.5 py-0.5 font-mono text-micro text-text-primary opacity-0 shadow transition-opacity group-hover:opacity-100">
                   {timeout ? "таймаут" : `${v} ms`}
@@ -118,7 +92,7 @@ export function LatencyChart({ history, timestamps, checkInterval }: LatencyChar
 
       <div className="latency-chart-axis hidden items-center justify-between">
         <span className="font-mono text-micro text-text-tertiary">{spanLabel}</span>
-        <span className="font-mono text-micro text-text-tertiary">сейчас</span>
+        <span className="font-mono text-micro text-text-tertiary">{lastLabel}</span>
       </div>
     </div>
   );
