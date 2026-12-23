@@ -278,6 +278,58 @@ it("prioritizes the active node without waiting an extra pulse for probe complet
   expect(probe.mock.calls[0]).toEqual(["D", PROBE_URL]);
 });
 
+it("counts slow probes within 8000 ms start-to-start and preserves later external ones", async () => {
+  let now = T0;
+  const { prober, probe } = makeProber({ intervalSec: 10, nowMs: () => now });
+  prober.observe(resp(["D"]));
+  await prober.tick("D");
+  expect(probe).toHaveBeenCalledWith("D", PROBE_URL);
+
+  now += 10_000;
+  prober.observe(resp(["D"], { D: new Date(T0 + 4500).toISOString() }));
+  probe.mockClear();
+  await prober.tick("D");
+  expect(probe).toHaveBeenCalledWith("D", PROBE_URL);
+
+  now += 10_000;
+  prober.observe(resp(["D"], { D: new Date(T0 + 18_100).toISOString() }));
+  probe.mockClear();
+  await prober.tick("D");
+  expect(probe).not.toHaveBeenCalled();
+});
+
+it("caps total in-flight probes across overlapping ticks", async () => {
+  const release: Array<() => void> = [];
+  const probe = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        release.push(resolve);
+      }),
+  );
+  const prober = new Prober({
+    probe,
+    getProbeConfig: () => ({ url: PROBE_URL, intervalSec: 5 }),
+    pulseMs: 5000,
+    concurrency: 2,
+    now: () => T0,
+  });
+  prober.observe(resp(["A", "B", "C", "D"]));
+
+  const first = prober.tick();
+  const second = prober.tick();
+  await Promise.resolve();
+  expect(probe).toHaveBeenCalledTimes(2);
+
+  for (const done of release.splice(0)) done();
+  await Promise.all([first, second]);
+
+  const third = prober.tick();
+  await Promise.resolve();
+  expect(probe).toHaveBeenCalledTimes(4);
+  for (const done of release.splice(0)) done();
+  await third;
+});
+
 it("starts a fresh sweep after a policy URL change", async () => {
   let url = PROBE_URL;
   const probe = vi.fn(async () => ({}));

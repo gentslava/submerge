@@ -327,8 +327,12 @@ describe("mihomo client", () => {
     await expect(getRules()).rejects.toThrow();
   });
 
-  it("parses a delay response", async () => {
-    mockFetch(() => json({ delay: 123 }));
+  it("parses a delay response with the default 8000 ms timeout", async () => {
+    mockFetch((url) => {
+      const parsed = new URL(url);
+      expect(parsed.searchParams.get("timeout")).toBe("8000");
+      return json({ delay: 123 });
+    });
     expect(await getDelay("A")).toEqual({ delay: 123 });
   });
 

@@ -58,13 +58,22 @@ export const liveHub = new LiveHub({
   getInterval: () => PULSE_MS,
   fetchTotals: getTotals,
   afterView: async (view) => {
-    // Keep the measurement sweep independent of channel discovery and fallback.
+    // Keep the measurement sweep independent of channel discovery and fallback,
+    // and don't let slow/timed-out probes (8 s) stall the 5 s live poll loop.
+    // Prober caps total in-flight probes across overlapping ticks.
     const active = view.all.find((node) => node.name === view.autoNow);
     const priority =
       readDefaultPolicy(db).kind === "optimal" && view.now === "AUTO"
         ? (active?.members?.find((member) => member.active)?.name ?? active?.name)
         : undefined;
-    await Promise.allSettled([registry.runOnce({ backgroundProbes: true }), prober.tick(priority)]);
+    const controller = registry.runOnce({ backgroundProbes: true }).catch(() => {
+      /* controller errors must not skip passive bandwidth sampling */
+    });
+    const sweep = prober.tick(priority).catch(() => {
+      /* background sweep errors must not escape the poll loop */
+    });
+    await controller;
+    void sweep;
     // Passive per-node throughput sampling (Phase 4c b) — best-effort, own errors.
     await recordPassiveBandwidth(db, Date.now());
   },

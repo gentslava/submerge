@@ -3,6 +3,7 @@
 import { validateHeaderValue } from "node:http";
 import { isIP } from "node:net";
 import {
+  DEFAULT_PROBE_TIMEOUT_MS,
   SPEED_TEST_MAX_BYTES,
   SPEED_TEST_TIMEOUT_MS,
   SPEED_TEST_URL,
@@ -363,7 +364,7 @@ export async function getDelay(
   url: string = TEST_URL,
   options: DelayOptions = {},
 ): Promise<DelayResponse> {
-  const timeoutMs = options.timeoutMs ?? 3000;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const query = new URLSearchParams({ timeout: String(timeoutMs), url });
   if (options.expected) query.set("expected", options.expected);
   const r = await call(

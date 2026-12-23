@@ -1,4 +1,4 @@
-import { type NodeView, PSEUDO_NODE_SET } from "@submerge/shared";
+import { DEFAULT_PROBE_TIMEOUT_MS, type NodeView, PSEUDO_NODE_SET } from "@submerge/shared";
 import type { ProxiesResponse } from "../clients/mihomo.js";
 
 export interface ProberDeps {
@@ -31,6 +31,7 @@ export class Prober {
   // reads «— ms» until re-probed on the active URL (intended — don't paint a foreign-URL latency).
   private lastAttempt = new Map<string, number>(); // our latest probe attempt
   private lastInView = new Map<string, number>(); // when the name last appeared in a snapshot
+  private inFlight = 0; // active probes across overlapping ticks (shared mihomo budget)
 
   constructor(private readonly deps: ProberDeps) {}
 
@@ -121,12 +122,12 @@ export class Prober {
       if (
         seen >= tried &&
         Number.isFinite(tried) &&
-        seen <= tried + 3000 &&
+        seen <= tried + DEFAULT_PROBE_TIMEOUT_MS &&
         this.lastDelay.get(n)
       ) {
         return tried <= now - staleMs + Math.min(500, this.deps.pulseMs / 10);
       }
-      if (seen <= tried + 3000) return tried <= now - staleMs;
+      if (seen <= tried + DEFAULT_PROBE_TIMEOUT_MS) return tried <= now - staleMs;
       return Math.max(seen, tried) <= now - staleMs;
     };
     // Dynamic term = nodes-per-pulse needed to sweep the whole fleet within staleMs;
@@ -135,8 +136,10 @@ export class Prober {
     // (dozens–~100 nodes) are fully covered every interval — the old cap of 10 throttled
     // even ~40 nodes to a ~2× slower sweep. Huge fleets degrade gracefully (sweep slower
     // than the interval) rather than flooding the engine.
+    const budget = (this.deps.concurrency ?? 48) - this.inFlight;
+    if (budget <= 0) return;
     const batch = Math.min(
-      this.deps.concurrency ?? 48,
+      budget,
       Math.max(1, Math.ceil((this.names.length * this.deps.pulseMs) / staleMs)),
     );
     const picked: string[] = [];
@@ -156,6 +159,19 @@ export class Prober {
     // record nothing in mihomo, so without it the node would be re-probed every
     // pulse forever.
     for (const n of picked) this.lastAttempt.set(n, now);
-    await Promise.allSettled(picked.map((n) => this.deps.probe(n, url)));
+    this.inFlight += picked.length;
+    await Promise.allSettled(
+      picked.map((n) => {
+        let task: Promise<unknown>;
+        try {
+          task = Promise.resolve(this.deps.probe(n, url));
+        } catch (err) {
+          task = Promise.reject(err);
+        }
+        return task.finally(() => {
+          this.inFlight -= 1;
+        });
+      }),
+    );
   }
 }

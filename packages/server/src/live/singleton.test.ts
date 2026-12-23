@@ -95,6 +95,20 @@ describe("live singleton wiring", () => {
     expect(tick).toHaveBeenCalledTimes(1);
   });
 
+  it("does not block pollOnce on a slow prober sweep", async () => {
+    const { liveHub, prober } = await load();
+    let release!: () => void;
+    const tick = vi.spyOn(prober, "tick").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await liveHub.pollOnce();
+    expect(tick).toHaveBeenCalledTimes(1);
+    release();
+  });
+
   it("routes the first mihomo outage through the curated operational logger", async () => {
     const { getProxiesMock, liveHub, operationalLogMock } = await load();
     const err = new Error("engine down");

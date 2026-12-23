@@ -20,6 +20,9 @@ export const DEFAULT_AUTO_SWITCH_ON_TIMEOUT = true;
  *  «Интервал проверки» (see docs/specs/2026-07-03-background-prober-design.md). */
 export const DEFAULT_POLL_INTERVAL = 5;
 
+/** Default timeout (ms) for proxy delay probes sent to mihomo. */
+export const DEFAULT_PROBE_TIMEOUT_MS = 8000;
+
 // ---------------------------------------------------------------------------
 // Pseudo node names — the single source of truth for "is this a real exit
 // node?" checks. Previously five hand-copied lists across server and web had
