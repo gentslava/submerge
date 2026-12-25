@@ -25,7 +25,10 @@ describe("SourceForm", () => {
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Добавить" }));
     await waitFor(() =>
-      expect(addSource).toHaveBeenCalledWith({ value, hwid: false }, expect.anything()),
+      expect(addSource).toHaveBeenCalledWith(
+        { value, hwid: false, clientProfile: "clash" },
+        expect.anything(),
+      ),
     );
   });
 
@@ -74,5 +77,43 @@ describe("SourceForm", () => {
 
     fireEvent.click(sw);
     expect(sw).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("lets HTTP subscription sources choose the Happ client profile", async () => {
+    renderWithClient(<SourceForm />);
+
+    const url = "https://provider.example/sub";
+    fireEvent.change(screen.getByLabelText("Ссылка источника"), { target: { value: url } });
+    fireEvent.click(await screen.findByRole("button", { name: "Happ" }));
+    fireEvent.click(screen.getByRole("button", { name: "Добавить" }));
+
+    await waitFor(() =>
+      expect(addSource).toHaveBeenCalledWith(
+        { value: url, hwid: false, clientProfile: "happ" },
+        expect.anything(),
+      ),
+    );
+  });
+
+  it("hides clientProfile for happ:// and resets hidden Happ choice when switching to vless://", async () => {
+    renderWithClient(<SourceForm />);
+
+    const textarea = screen.getByLabelText("Ссылка источника");
+    fireEvent.change(textarea, { target: { value: "https://provider.example/sub" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Happ" }));
+
+    fireEvent.change(textarea, { target: { value: "happ://crypt5/abc" } });
+    expect(screen.queryByRole("group", { name: "Профиль клиента" })).not.toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: "vless://uuid@example.com:443#NL" } });
+    expect(screen.queryByRole("group", { name: "Профиль клиента" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Добавить" }));
+
+    await waitFor(() =>
+      expect(addSource).toHaveBeenCalledWith(
+        { value: "vless://uuid@example.com:443#NL", hwid: false, clientProfile: "clash" },
+        expect.anything(),
+      ),
+    );
   });
 });

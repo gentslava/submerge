@@ -37,12 +37,16 @@ export const subscriptionMetaSchema = z.object({
 });
 export type SubscriptionMeta = z.infer<typeof subscriptionMetaSchema>;
 
+export const sourceClientProfileSchema = z.enum(["clash", "happ"]);
+export type SourceClientProfile = z.infer<typeof sourceClientProfileSchema>;
+
 export const sourceSchema = z.object({
   id: z.number().int(),
   kind: sourceKindSchema,
   value: z.string(),
   label: z.string(),
   hwid: z.boolean(),
+  clientProfile: sourceClientProfileSchema.optional(),
   enabled: z.boolean(),
   sortOrder: z.number().int(),
   proxies: z.array(proxySchema),
@@ -56,15 +60,36 @@ export type Source = z.infer<typeof sourceSchema>;
 export const addSourceInput = z.object({
   value: z.string().min(1),
   hwid: z.boolean().default(false),
+  clientProfile: sourceClientProfileSchema.default("clash"),
 });
 export type AddSourceInput = z.infer<typeof addSourceInput>;
 
-// A member server inside a collapsed url-test node (view-only in v1).
+export const setSourceClientProfileInput = z.object({
+  id: z.number().int(),
+  clientProfile: sourceClientProfileSchema,
+});
+export type SetSourceClientProfileInput = z.infer<typeof setSourceClientProfileInput>;
+
+// Classified last probe failure — distinguishes fast handshake/TLS/REALITY rejects
+// (HTTP 503 in ~100ms) from true network timeouts (~8000ms).
+export const nodeProbeErrorSchema = z.object({
+  kind: z.enum(["timeout", "error"]),
+  elapsedMs: z.number().nonnegative(),
+  status: z.number().int().optional(),
+  detail: z.string().optional(),
+});
+export type NodeProbeError = z.infer<typeof nodeProbeErrorSchema>;
+
+// A member server inside a collapsed url-test node.
 export const nodeMemberSchema = z.object({
   name: z.string(),
   delay: z.number().nullable(),
   history: z.array(z.number()).default([]),
   active: z.boolean(), // true = the group's currently-routed member (`now`)
+  type: z.string().optional(),
+  network: z.string().optional(),
+  security: z.enum(["reality", "tls", "none", "amneziawg"]).optional(),
+  lastError: nodeProbeErrorSchema.optional(),
 });
 export type NodeMember = z.infer<typeof nodeMemberSchema>;
 
@@ -90,6 +115,7 @@ export const nodeItemSchema = z.object({
   // Global deny-list flag: true = dropped from the engine config (never routed/pinged),
   // shown greyed + «исключён» in the UI. Absent/false = a normal node.
   excluded: z.boolean().optional(),
+  lastError: nodeProbeErrorSchema.optional(),
 });
 export type NodeItem = z.infer<typeof nodeItemSchema>;
 

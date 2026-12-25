@@ -393,3 +393,225 @@ describe("parseProxiesFromText skipped", () => {
     expect(skipped).toEqual(["ssr"]);
   });
 });
+
+describe("Xray JSON & modern transport parsing (Phase 1.1)", () => {
+  it("selects realitySettings over an empty tlsSettings object and supports password alias", () => {
+    const json = JSON.stringify({
+      remarks: "RealityNode",
+      outbounds: [
+        {
+          protocol: "vless",
+          settings: {
+            vnext: [
+              {
+                address: "187.55.160.160",
+                port: 443,
+                users: [{ id: "u-1", encryption: "none", flow: "xtls-rprx-vision" }],
+              },
+            ],
+          },
+          streamSettings: {
+            network: "raw",
+            security: "reality",
+            tlsSettings: {},
+            realitySettings: {
+              serverName: "flint-harbor.cdn.cachefleet.com",
+              password: "KEY-PASSWORD-ALIAS",
+              shortId: "84d35337",
+              fingerprint: "randomized",
+            },
+          },
+        },
+      ],
+    });
+    const { proxies } = parseProxiesFromText(json);
+    expect(proxies[0]).toMatchObject({
+      name: "RealityNode",
+      network: "tcp",
+      tls: true,
+      servername: "flint-harbor.cdn.cachefleet.com",
+      "client-fingerprint": "random",
+      "reality-opts": {
+        "public-key": "KEY-PASSWORD-ALIAS",
+        "short-id": "84d35337",
+      },
+    });
+  });
+
+  it("maps Xray xhttpSettings (including flattened extra & xmux) and strips 0-0 padding", () => {
+    const json = JSON.stringify([
+      {
+        remarks: "LTE 1",
+        outbounds: [
+          {
+            tag: "lte-cdn",
+            protocol: "vless",
+            settings: {
+              vnext: [{ address: "78.159.245.137", port: 443, users: [{ id: "u-lte" }] }],
+            },
+            streamSettings: {
+              network: "xhttp",
+              security: "tls",
+              tlsSettings: {
+                serverName: "cdn-edge.example.com",
+                fingerprint: "qq",
+                alpn: ["h2"],
+                allowInsecure: true,
+              },
+              xhttpSettings: {
+                mode: "packet-up",
+                host: "cdn-edge.example.com",
+                path: "/xhttp/",
+                extra: {
+                  xPaddingBytes: "100-500",
+                  uplinkHTTPMethod: "POST",
+                  scMaxBufferedPosts: 30,
+                  scMaxEachPostBytes: 262144,
+                  noGRPCHeader: true,
+                  xmux: {
+                    maxConcurrency: "16-32",
+                    cMaxReuseTimes: "100-200",
+                    hKeepAlivePeriod: 15,
+                  },
+                },
+              },
+            },
+          },
+          {
+            tag: "lte-zero-pad",
+            protocol: "vless",
+            settings: {
+              vnext: [{ address: "78.159.245.138", port: 443, users: [{ id: "u-lte" }] }],
+            },
+            streamSettings: {
+              network: "splithttp",
+              security: "tls",
+              tlsSettings: { serverName: "cdn-edge.example.com" },
+              splithttpSettings: {
+                path: "/split",
+                extra: { xPaddingBytes: "0-0" },
+              },
+            },
+          },
+        ],
+      },
+    ]);
+    const { proxies } = parseProxiesFromText(json);
+    expect(proxies).toHaveLength(2);
+    expect(proxies[0]).toMatchObject({
+      name: "LTE 1",
+      network: "xhttp",
+      tls: true,
+      servername: "cdn-edge.example.com",
+      "client-fingerprint": "qq",
+      alpn: ["h2"],
+      "skip-cert-verify": true,
+      "xhttp-opts": {
+        path: "/xhttp/",
+        host: "cdn-edge.example.com",
+        mode: "packet-up",
+        "x-padding-bytes": "100-500",
+        "uplink-http-method": "POST",
+        "sc-max-buffered-posts": 30,
+        "sc-max-each-post-bytes": 262144,
+        "no-grpc-header": true,
+        "reuse-settings": {
+          "max-concurrency": "16-32",
+          "c-max-reuse-times": "100-200",
+          "h-keep-alive-period": 15,
+        },
+      },
+    });
+    expect(proxies[1]).toMatchObject({
+      network: "xhttp",
+      "xhttp-opts": { path: "/split", mode: "auto" },
+    });
+    expect(
+      ((proxies[1]?.["xhttp-opts"] ?? {}) as Record<string, unknown>)["x-padding-bytes"],
+    ).toBeUndefined();
+  });
+
+  it("maps Xray wsSettings.host, httpupgrade, VLESS encryption, and flat v25 settings", () => {
+    const json = JSON.stringify({
+      remarks: "Modern",
+      outbounds: [
+        {
+          protocol: "vless",
+          settings: {
+            address: "1.2.3.4",
+            port: 443,
+            id: "u-flat",
+            encryption: "mlkem768x25519plus.native.1rtt.abc",
+          },
+          streamSettings: {
+            network: "ws",
+            security: "tls",
+            tlsSettings: { serverName: "ws.example.com", alpn: ["http/1.1"] },
+            wsSettings: { path: "/ws", host: "ws.example.com", headers: {} },
+          },
+        },
+        {
+          protocol: "vless",
+          settings: {
+            vnext: [{ address: "1.2.3.5", port: 443, users: [{ id: "u-hu" }] }],
+          },
+          streamSettings: {
+            network: "httpupgrade",
+            security: "tls",
+            tlsSettings: { serverName: "hu.example.com" },
+            httpupgradeSettings: { path: "/hu", host: "hu.example.com" },
+          },
+        },
+      ],
+    });
+    const { proxies } = parseProxiesFromText(json);
+    expect(proxies[0]).toMatchObject({
+      server: "1.2.3.4",
+      uuid: "u-flat",
+      encryption: "mlkem768x25519plus.native.1rtt.abc",
+      alpn: ["http/1.1"],
+      "ws-opts": { path: "/ws", headers: { Host: "ws.example.com" } },
+    });
+    expect(proxies[1]).toMatchObject({
+      network: "ws",
+      "ws-opts": {
+        path: "/hu",
+        headers: { Host: "hu.example.com" },
+        "v2ray-http-upgrade": true,
+      },
+    });
+  });
+
+  it("maps parseVless extra, encryption, alpn, allowInsecure, raw, splithttp, and httpupgrade", () => {
+    const extra = encodeURIComponent(
+      JSON.stringify({ xPaddingBytes: "100-500", scMaxBufferedPosts: 20 }),
+    );
+    const xhttp = parseVless(
+      `vless://u@ex.com:443?security=tls&type=splithttp&mode=packet-up&path=%2Fxh&sni=s.ex.com&alpn=h2,http/1.1&allowInsecure=1&encryption=mlkem-key&extra=${extra}#XH`,
+    );
+    expect(xhttp).toMatchObject({
+      network: "xhttp",
+      encryption: "mlkem-key",
+      alpn: ["h2", "http/1.1"],
+      "skip-cert-verify": true,
+      "xhttp-opts": {
+        path: "/xh",
+        host: "s.ex.com",
+        mode: "packet-up",
+        "x-padding-bytes": "100-500",
+        "sc-max-buffered-posts": 20,
+      },
+    });
+
+    const hu = parseVless(
+      "vless://u@ex.com:443?security=tls&type=httpupgrade&host=h.ex.com&path=%2Fup#HU",
+    );
+    expect(hu).toMatchObject({
+      network: "ws",
+      "ws-opts": { path: "/up", headers: { Host: "h.ex.com" }, "v2ray-http-upgrade": true },
+    });
+
+    const raw = parseVless("vless://u@ex.com:443?security=tls&type=raw&fp=randomized#RAW");
+    expect(raw).toMatchObject({ network: "tcp", "client-fingerprint": "random" });
+  });
+});

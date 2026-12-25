@@ -66,4 +66,41 @@ describe("sources router", () => {
 
     expect(coordinator.refresh).toHaveBeenCalledWith(7, "enable");
   });
+
+  it("switches client profile and triggers a manual refresh through the coordinator", async () => {
+    const coordinator = {
+      refresh: vi.fn(async () => ({
+        source: { ...source(), clientProfile: "happ" as const },
+        applied: true,
+      })),
+    };
+    const setProfile = vi.fn(
+      async (
+        _db: unknown,
+        id: number,
+        clientProfile: "clash" | "happ",
+        refreshNow: (sourceId: number) => Promise<{ source: Source; applied: boolean }>,
+      ) => {
+        expect(clientProfile).toBe("happ");
+        return refreshNow(id);
+      },
+    );
+    const appRouter = router({
+      sources: makeSourcesRouter(coordinator, undefined, setProfile),
+    });
+    const caller = createCallerFactory(appRouter)({
+      authed: true,
+      authRequired: true,
+      req: {} as never,
+      res: {} as never,
+    });
+
+    await expect(
+      caller.sources.setClientProfile({ id: 7, clientProfile: "happ" }),
+    ).resolves.toMatchObject({
+      source: { id: 7, clientProfile: "happ" },
+      applied: true,
+    });
+    expect(coordinator.refresh).toHaveBeenCalledWith(7, "manual", { forceNew: true });
+  });
 });

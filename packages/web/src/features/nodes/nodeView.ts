@@ -1,4 +1,4 @@
-import { type NodeItem, PSEUDO_NODE_SET, type Source } from "@submerge/shared";
+import { type NodeItem, type NodeProbeError, PSEUDO_NODE_SET, type Source } from "@submerge/shared";
 import { pluralRu } from "@/lib/plural";
 
 export type LatencyClass = "online" | "slow" | "timeout" | "idle";
@@ -18,10 +18,22 @@ export function realNodes(all: NodeItem[]): NodeItem[] {
   return all.filter((node) => !PSEUDO_NODE_SET.has(node.name));
 }
 
-export function latencyLabel(delay: number | null): string {
+export function latencyLabel(delay: number | null, lastError?: NodeProbeError): string {
   if (delay === null) return "— ms";
-  if (delay <= 0) return "timeout";
+  if (delay <= 0) return lastError?.kind === "error" ? "ошибка" : "timeout";
   return `${delay} ms`;
+}
+
+export function probeErrorTitle(
+  delay: number | null,
+  lastError?: NodeProbeError,
+): string | undefined {
+  if (delay === null || delay > 0 || !lastError) return undefined;
+  const parts: string[] = [lastError.kind === "error" ? "Ошибка подключения" : "Таймаут"];
+  if (lastError.status !== undefined) parts.push(`HTTP ${lastError.status}`);
+  if (lastError.elapsedMs !== undefined) parts.push(`${lastError.elapsedMs} ms`);
+  if (lastError.detail) parts.push(lastError.detail);
+  return parts.join(" · ");
 }
 
 // Tailwind classes per latency class — kept here so every node component stays in sync.
@@ -42,10 +54,16 @@ export const latencyTextColors: Record<LatencyClass, string> = {
 // QUIC-family proxy types have no tcp/tls transport — their transport is QUIC.
 const QUIC_TYPES = new Set(["hysteria", "hysteria2", "tuic"]);
 
+export interface BadgeableNode {
+  type?: string | undefined;
+  network?: string | undefined;
+  security?: NodeItem["security"];
+}
+
 // Transport badge for a real node (uppercased: TCP/WS/GRPC/…). `node.network` wins;
 // otherwise QUIC for QUIC-family types, TCP for the tcp family. null when neither
 // transport nor a real-node signal is known (e.g. a group).
-export function transportBadge(node: NodeItem): string | null {
+export function transportBadge(node: BadgeableNode): string | null {
   if (node.network) return node.network.toUpperCase();
   if (node.type?.toLowerCase() === "wireguard") return "UDP"; // WireGuard / AmneziaWG are UDP
   if (node.type && QUIC_TYPES.has(node.type.toLowerCase())) return "QUIC";
@@ -54,7 +72,7 @@ export function transportBadge(node: NodeItem): string | null {
 }
 
 // Security badge: Reality/TLS/AmneziaWG surfaced, "none" and unknown omitted.
-export function securityBadge(node: NodeItem): string | null {
+export function securityBadge(node: BadgeableNode): string | null {
   if (node.security === "reality") return "Reality";
   if (node.security === "tls") return "TLS";
   if (node.security === "amneziawg") return "AmneziaWG";
@@ -64,7 +82,7 @@ export function securityBadge(node: NodeItem): string | null {
 // Type badges derived from a node: protocol · transport · security — the real
 // connection metadata ("VLESS · TCP · Reality" / "· WS · TLS"), matching Happ's
 // tags minus the non-node "JSON" format field. security is dropped when it's none.
-export function typeBadges(node: NodeItem): string[] {
+export function typeBadges(node: BadgeableNode): string[] {
   const badges: string[] = [];
   if (node.type) badges.push(node.type.toUpperCase());
   const transport = transportBadge(node);

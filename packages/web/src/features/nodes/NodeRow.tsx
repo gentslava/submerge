@@ -19,6 +19,7 @@ import {
   latencyClass,
   latencyLabel,
   latencyTextColors,
+  probeErrorTitle,
   serverCountLabel,
   typeBadges,
 } from "./nodeView";
@@ -135,8 +136,11 @@ export function NodeRow({
           {pinging ? (
             <Loader2 className="h-4 w-4 animate-spin text-text-tertiary" aria-label="Опрос…" />
           ) : (
-            <span className={cn("font-mono text-sm font-medium", latencyTextColors[lClass])}>
-              {latencyLabel(item.delay)}
+            <span
+              title={probeErrorTitle(item.delay, item.lastError)}
+              className={cn("font-mono text-sm font-medium", latencyTextColors[lClass])}
+            >
+              {latencyLabel(item.delay, item.lastError)}
             </span>
           )}
         </div>
@@ -226,51 +230,75 @@ export function NodeRow({
       </div>
 
       {expanded &&
-        members.map((m) => (
-          <div key={m.name}>
-            <div className="node-member-mobile flex items-center justify-between gap-3 border-b border-border-subtle bg-elevated px-4 py-3">
-              <span className="flex min-w-0 items-center gap-2.5">
+        members.map((m) => {
+          const memberMeta = typeBadges(m).join(" · ");
+          const memberTitle = probeErrorTitle(m.delay, m.lastError);
+          return (
+            <div key={m.name}>
+              <div className="node-member-mobile flex items-center justify-between gap-3 border-b border-border-subtle bg-elevated px-4 py-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "h-2 w-2 shrink-0 rounded-full",
+                      dotColors[latencyClass(m.delay)],
+                    )}
+                  />
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="truncate text-sub text-text-secondary">
+                      {m.active ? `${m.name} · активен` : m.name}
+                    </span>
+                    {memberMeta !== "" && (
+                      <span className="truncate text-xs text-text-tertiary">{memberMeta}</span>
+                    )}
+                  </div>
+                </div>
                 <span
-                  aria-hidden="true"
-                  className={cn("h-2 w-2 shrink-0 rounded-full", dotColors[latencyClass(m.delay)])}
-                />
-                <span className="truncate text-sub text-text-secondary">
-                  {m.active ? `${m.name} · активен` : m.name}
-                </span>
-              </span>
-              <span
-                className={cn(
-                  "shrink-0 font-mono text-sub",
-                  latencyTextColors[latencyClass(m.delay)],
-                )}
-              >
-                {latencyLabel(m.delay)}
-              </span>
-            </div>
-            <div className="node-member-desktop hidden items-center gap-4 border-b border-border-subtle bg-elevated px-4 py-2.5 pl-11 last:border-b-0">
-              <div className="flex min-w-0 flex-1 items-center gap-3">
-                <span
-                  aria-hidden="true"
-                  className={cn("h-2 w-2 shrink-0 rounded-full", dotColors[latencyClass(m.delay)])}
-                />
-                <span className="truncate text-sm text-text-secondary">
-                  {m.active ? `${m.name} · активен` : m.name}
+                  title={memberTitle}
+                  className={cn(
+                    "shrink-0 font-mono text-sub",
+                    latencyTextColors[latencyClass(m.delay)],
+                  )}
+                >
+                  {latencyLabel(m.delay, m.lastError)}
                 </span>
               </div>
-              <div className="flex w-24 shrink-0 items-center justify-end">
-                <span className={cn("font-mono text-sm", latencyTextColors[latencyClass(m.delay)])}>
-                  {latencyLabel(m.delay)}
-                </span>
+              <div className="node-member-desktop hidden items-center gap-4 border-b border-border-subtle bg-elevated px-4 py-2.5 pl-11">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "h-2 w-2 shrink-0 rounded-full",
+                      dotColors[latencyClass(m.delay)],
+                    )}
+                  />
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="truncate text-sm text-text-secondary">
+                      {m.active ? `${m.name} · активен` : m.name}
+                    </span>
+                    {memberMeta !== "" && (
+                      <span className="truncate text-xs text-text-tertiary">{memberMeta}</span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex w-24 shrink-0 items-center justify-end">
+                  <span
+                    title={memberTitle}
+                    className={cn("font-mono text-sm", latencyTextColors[latencyClass(m.delay)])}
+                  >
+                    {latencyLabel(m.delay, m.lastError)}
+                  </span>
+                </div>
+                {/* Mirror the parent's ping / speed-test / exclude cells so member
+                    delay values line up. */}
+                <span aria-hidden="true" className="w-12 shrink-0" />
+                <span aria-hidden="true" className="w-12 shrink-0" />
+                <span aria-hidden="true" className="w-10 shrink-0" />
+                <span aria-hidden="true" className="w-[120px] shrink-0" />
               </div>
-              {/* Mirror the parent's ping / speed-test / exclude cells so member
-                  delay values line up. */}
-              <span aria-hidden="true" className="w-12 shrink-0" />
-              <span aria-hidden="true" className="w-12 shrink-0" />
-              <span aria-hidden="true" className="w-10 shrink-0" />
-              <span aria-hidden="true" className="w-[120px] shrink-0" />
             </div>
-          </div>
-        ))}
+          );
+        })}
     </>
   );
 }
@@ -351,6 +379,7 @@ function MobileNodeRow({
           </div>
         )}
         <span
+          title={pinging ? undefined : probeErrorTitle(item.delay, item.lastError)}
           className={cn(
             "shrink-0 rounded-full bg-hover px-2.5 py-1 font-mono text-sub font-medium",
             latencyTextColors[lClass],
@@ -359,7 +388,7 @@ function MobileNodeRow({
           {pinging ? (
             <Loader2 className="h-4 w-4 animate-spin" aria-label="Опрос…" />
           ) : (
-            latencyLabel(item.delay)
+            latencyLabel(item.delay, item.lastError)
           )}
         </span>
       </div>

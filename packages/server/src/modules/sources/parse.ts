@@ -72,6 +72,205 @@ export function detectKindSafe(value: string): SourceKind {
   return sourceKindSchema.parse(detectKind(value));
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function safeDecode(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function normalizeFingerprint(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.toLowerCase() === "randomized" ? "random" : trimmed;
+}
+
+function normalizeXrayNetwork(raw: unknown): { network: string; httpUpgrade: boolean } {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "tcp";
+  if (!value || value === "raw") return { network: "tcp", httpUpgrade: false };
+  if (value === "h2") return { network: "http", httpUpgrade: false };
+  if (value === "websocket") return { network: "ws", httpUpgrade: false };
+  if (value === "splithttp") return { network: "xhttp", httpUpgrade: false };
+  if (value === "httpupgrade") return { network: "ws", httpUpgrade: true };
+  return { network: value, httpUpgrade: false };
+}
+
+function parseAlpnList(value: unknown): string[] | undefined {
+  if (Array.isArray(value)) {
+    const list = value
+      .filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "")
+      .map((entry) => entry.trim());
+    return list.length > 0 ? list : undefined;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const list = value
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    return list.length > 0 ? list : undefined;
+  }
+  return undefined;
+}
+
+function isTruthyFlag(value: string | null): boolean {
+  if (!value) return false;
+  const v = value.trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes";
+}
+
+function buildWsOpts(
+  opts: { path?: unknown; host?: unknown; headers?: unknown },
+  fallbackHost: string,
+  httpUpgrade: boolean,
+): Record<string, unknown> {
+  const headers: Record<string, string> = {};
+  if (isRecord(opts.headers)) {
+    for (const [k, v] of Object.entries(opts.headers)) {
+      if (typeof v === "string") headers[k] = v;
+    }
+  }
+  const host = typeof opts.host === "string" ? opts.host.trim() : "";
+  const effectiveHost = host || fallbackHost;
+  if (effectiveHost) {
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === "host") delete headers[key];
+    }
+    headers.Host = effectiveHost;
+  }
+  const wsOpts: Record<string, unknown> = {
+    path: typeof opts.path === "string" && opts.path ? opts.path : "/",
+    headers,
+  };
+  if (httpUpgrade) wsOpts["v2ray-http-upgrade"] = true;
+  return wsOpts;
+}
+
+function mapXmuxToReuseSettings(xmux: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(xmux)) return undefined;
+  const out: Record<string, unknown> = {};
+  const mapField = (from: string, to: string) => {
+    const v = xmux[from];
+    if (v !== undefined && v !== null && v !== "") out[to] = v;
+  };
+  mapField("maxConnections", "max-connections");
+  mapField("maxConcurrency", "max-concurrency");
+  mapField("cMaxReuseTimes", "c-max-reuse-times");
+  mapField("hMaxRequestTimes", "h-max-request-times");
+  mapField("hMaxReusableSecs", "h-max-reusable-secs");
+  mapField("hKeepAlivePeriod", "h-keep-alive-period");
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function buildXhttpOpts(
+  src: unknown,
+  fallbackHost?: string,
+  extraOverride?: unknown,
+): Record<string, unknown> {
+  const raw = isRecord(src) ? src : {};
+  const extra = isRecord(extraOverride)
+    ? extraOverride
+    : isRecord(raw.extra)
+      ? raw.extra
+      : undefined;
+  const path = typeof raw.path === "string" && raw.path ? raw.path : "/";
+  const host =
+    typeof raw.host === "string" && raw.host.trim() ? raw.host.trim() : fallbackHost?.trim() || "";
+  const mode = typeof raw.mode === "string" && raw.mode.trim() ? raw.mode.trim() : "auto";
+  const out: Record<string, unknown> = { path, mode };
+  if (host) out.host = host;
+
+  const mergeFields = (container: Record<string, unknown>) => {
+    if (isRecord(container.headers) && Object.keys(container.headers).length > 0) {
+      const headers: Record<string, string> = {};
+      for (const [k, v] of Object.entries(container.headers)) {
+        if (typeof v === "string") headers[k] = v;
+      }
+      if (Object.keys(headers).length > 0) out.headers = headers;
+    }
+    const copyIfSet = (from: string, to: string) => {
+      const v = container[from];
+      if (v !== undefined && v !== null && v !== "") out[to] = v;
+    };
+    // Strip "0" / "0-0" padding (panels emit it when disabled, which stalls mihomo).
+    const padding = container.xPaddingBytes ?? container["x-padding-bytes"];
+    if (
+      typeof padding === "string" &&
+      padding.trim() !== "" &&
+      padding.trim() !== "0" &&
+      padding.trim() !== "0-0"
+    ) {
+      out["x-padding-bytes"] = padding.trim();
+    } else if (typeof padding === "number" && padding > 0) {
+      out["x-padding-bytes"] = String(padding);
+    }
+    copyIfSet("uplinkHTTPMethod", "uplink-http-method");
+    copyIfSet("downlinkHTTPMethod", "downlink-http-method");
+    copyIfSet("noGRPCHeader", "no-grpc-header");
+    copyIfSet("noSSEHeader", "no-sse-header");
+    copyIfSet("xPaddingObfsMode", "x-padding-obfs-mode");
+    copyIfSet("xPaddingMethod", "x-padding-method");
+    copyIfSet("xPaddingPlacement", "x-padding-placement");
+    copyIfSet("xPaddingHeader", "x-padding-header");
+    copyIfSet("xPaddingKey", "x-padding-key");
+    copyIfSet("sessionPlacement", "session-placement");
+    copyIfSet("sessionKey", "session-key");
+    copyIfSet("seqPlacement", "seq-placement");
+    copyIfSet("seqKey", "seq-key");
+    copyIfSet("scMaxEachPostBytes", "sc-max-each-post-bytes");
+    copyIfSet("scMinPostsIntervalMs", "sc-min-posts-interval-ms");
+    copyIfSet("scMaxBufferedPosts", "sc-max-buffered-posts");
+
+    const reuse = mapXmuxToReuseSettings(container.xmux);
+    if (reuse) out["reuse-settings"] = reuse;
+
+    if (isRecord(container.downloadSettings)) {
+      const ds = container.downloadSettings;
+      const dl: Record<string, unknown> = {};
+      if (typeof ds.address === "string" && ds.address) dl.server = ds.address;
+      if (ds.port !== undefined) dl.port = Number(ds.port) || 443;
+      const dsSec = typeof ds.security === "string" ? ds.security : "none";
+      if (dsSec === "tls" || dsSec === "reality") {
+        dl.tls = true;
+        const dt =
+          dsSec === "reality"
+            ? isRecord(ds.realitySettings)
+              ? ds.realitySettings
+              : {}
+            : isRecord(ds.tlsSettings)
+              ? ds.tlsSettings
+              : {};
+        if (typeof dt.serverName === "string" && dt.serverName) dl.servername = dt.serverName;
+        const dfp = normalizeFingerprint(dt.fingerprint);
+        if (dfp) dl["client-fingerprint"] = dfp;
+        const dalpn = parseAlpnList(dt.alpn);
+        if (dalpn) dl.alpn = dalpn;
+        if (dt.allowInsecure === true) dl["skip-cert-verify"] = true;
+        if (dsSec === "reality") {
+          dl["reality-opts"] = {
+            "public-key": String(dt.publicKey || dt.password || ""),
+            "short-id": String(dt.shortId ?? ""),
+          };
+        }
+      }
+      const dsXhttp = ds.xhttpSettings ?? ds.splithttpSettings;
+      if (isRecord(dsXhttp)) {
+        Object.assign(dl, buildXhttpOpts(dsXhttp));
+      }
+      if (Object.keys(dl).length > 0) out["download-settings"] = dl;
+    }
+  };
+
+  mergeFields(raw);
+  if (extra) mergeFields(extra);
+  return out;
+}
+
 // ── vless:// → mihomo proxy ─────────────────────────────────────────
 export function parseVless(uri: string): ProxyConfig {
   const u = new URL(uri.trim());
@@ -79,17 +278,19 @@ export function parseVless(uri: string): ProxyConfig {
   const q = u.searchParams;
   const server = u.hostname;
   const port = Number(u.port) || 443; // port 0 → 443; no VPN provider uses port 0
-  const uuid = decodeURIComponent(u.username);
+  const uuid = safeDecode(u.username);
   if (!uuid) throw new Error("could not parse the UUID");
-  const name = u.hash ? decodeURIComponent(u.hash.slice(1)) : `${server}:${port}`;
+  const name = u.hash ? safeDecode(u.hash.slice(1)) : `${server}:${port}`;
 
   const security = q.get("security") || "none";
-  const net = q.get("type") || "tcp";
+  const { network, httpUpgrade } = normalizeXrayNetwork(q.get("type") || "tcp");
   const sni = q.get("sni") || q.get("host") || server;
-  const fp = q.get("fp") || "chrome";
+  const fp = normalizeFingerprint(q.get("fp")) || "chrome";
   const flow = q.get("flow") || "";
+  const encryption = q.get("encryption") || "";
   const host = q.get("host") || "";
-  const path = q.get("path") ? decodeURIComponent(q.get("path") as string) : "/";
+  const path = q.get("path") || "/";
+  const alpn = parseAlpnList(q.get("alpn"));
 
   const p: Record<string, unknown> = {
     name,
@@ -99,21 +300,42 @@ export function parseVless(uri: string): ProxyConfig {
     uuid,
     udp: true,
     "client-fingerprint": fp,
-    network: net === "h2" ? "http" : net,
+    network,
   };
   if (flow) p.flow = flow;
+  if (encryption && encryption !== "none") p.encryption = encryption;
   if (security === "tls" || security === "reality") {
     p.tls = true;
     p.servername = sni;
+    if (alpn) p.alpn = alpn;
+    if (isTruthyFlag(q.get("allowInsecure")) || isTruthyFlag(q.get("insecure"))) {
+      p["skip-cert-verify"] = true;
+    }
     if (security === "reality")
       p["reality-opts"] = { "public-key": q.get("pbk") || "", "short-id": q.get("sid") || "" };
   }
-  if (net === "ws") p["ws-opts"] = { path, headers: { Host: host || sni } };
-  else if (net === "grpc")
+  if (network === "ws") {
+    p["ws-opts"] = buildWsOpts({ path, host: host || sni }, sni, httpUpgrade);
+  } else if (network === "grpc") {
     p["grpc-opts"] = { "grpc-service-name": q.get("serviceName") || path.replace(/^\//, "") };
-  else if (net === "http" || net === "h2") p["h2-opts"] = { path, host: host ? [host] : [sni] };
-  else if (net === "xhttp")
-    p["xhttp-opts"] = { path, host: host || sni, mode: q.get("mode") || "auto" };
+  } else if (network === "http") {
+    p["h2-opts"] = { path, host: host ? [host] : [sni] };
+  } else if (network === "xhttp") {
+    let parsedExtra: unknown;
+    const rawExtra = q.get("extra");
+    if (rawExtra) {
+      try {
+        parsedExtra = JSON.parse(rawExtra);
+      } catch {
+        /* ignore malformed extra JSON */
+      }
+    }
+    p["xhttp-opts"] = buildXhttpOpts(
+      { path, host: host || sni, mode: q.get("mode") || "auto" },
+      sni,
+      parsedExtra,
+    );
+  }
   return p as ProxyConfig;
 }
 
@@ -314,14 +536,45 @@ export function parseSingleLink(uri: string): ProxyConfig {
 }
 
 // ── v2ray/xray JSON outbound → mihomo proxy (best-effort, Happ format) ──
+function applyXrayTransport(
+  p: Record<string, unknown>,
+  ss: Record<string, unknown>,
+  network: string,
+  httpUpgrade: boolean,
+): void {
+  if (network === "ws") {
+    const rawWs = httpUpgrade ? (ss.httpupgradeSettings ?? ss.wsSettings) : ss.wsSettings;
+    const ws = isRecord(rawWs) ? rawWs : {};
+    p["ws-opts"] = buildWsOpts(ws, "", httpUpgrade);
+  } else if (network === "grpc") {
+    const grpc = isRecord(ss.grpcSettings) ? ss.grpcSettings : {};
+    p["grpc-opts"] = {
+      "grpc-service-name": typeof grpc.serviceName === "string" ? grpc.serviceName : "",
+    };
+  } else if (network === "http") {
+    const h2 = isRecord(ss.httpSettings) ? ss.httpSettings : {};
+    const host = Array.isArray(h2.host)
+      ? h2.host
+      : typeof h2.host === "string" && h2.host
+        ? [h2.host]
+        : [];
+    p["h2-opts"] = {
+      path: typeof h2.path === "string" && h2.path ? h2.path : "/",
+      ...(host.length ? { host } : {}),
+    };
+  } else if (network === "xhttp") {
+    p["xhttp-opts"] = buildXhttpOpts(ss.xhttpSettings ?? ss.splithttpSettings ?? {});
+  }
+}
+
 // biome-ignore lint/suspicious/noExplicitAny: external untyped JSON
 export function v2rayOutboundToMihomo(ob: any, remark?: string): ProxyConfig | null {
   if (ob?.protocol === "vless") {
-    const vnext = ob.settings?.vnext?.[0];
-    const user = vnext?.users?.[0];
+    const vnext = ob.settings?.vnext?.[0] ?? (ob.settings?.address ? ob.settings : undefined);
+    const user = ob.settings?.vnext?.[0]?.users?.[0] ?? (ob.settings?.id ? ob.settings : undefined);
     if (!vnext || !user) return null;
     const ss = ob.streamSettings || {};
-    const net = ss.network || "tcp";
+    const { network, httpUpgrade } = normalizeXrayNetwork(ss.method ?? ss.network ?? "tcp");
     const p: Record<string, unknown> = {
       name: remark || ob.tag || `${vnext.address}:${vnext.port}`,
       type: "vless",
@@ -329,31 +582,38 @@ export function v2rayOutboundToMihomo(ob: any, remark?: string): ProxyConfig | n
       port: Number(vnext.port) || 443,
       uuid: user.id,
       udp: true,
-      network: net === "h2" ? "http" : net,
+      network,
     };
     if (user.flow) p.flow = user.flow;
+    if (typeof user.encryption === "string" && user.encryption && user.encryption !== "none") {
+      p.encryption = user.encryption;
+    }
     const sec = ss.security || "none";
     if (sec === "tls" || sec === "reality") {
       p.tls = true;
-      const t = ss.tlsSettings || ss.realitySettings || {};
+      const t = sec === "reality" ? ss.realitySettings || {} : ss.tlsSettings || {};
       p.servername = t.serverName || vnext.address;
-      if (t.fingerprint) p["client-fingerprint"] = t.fingerprint;
+      const fp = normalizeFingerprint(t.fingerprint);
+      if (fp) p["client-fingerprint"] = fp;
+      const alpn = parseAlpnList(t.alpn);
+      if (alpn) p.alpn = alpn;
+      if (t.allowInsecure === true) p["skip-cert-verify"] = true;
       if (sec === "reality") {
         const r = ss.realitySettings || {};
-        p["reality-opts"] = { "public-key": r.publicKey || "", "short-id": r.shortId || "" };
+        p["reality-opts"] = {
+          "public-key": r.publicKey || r.password || "",
+          "short-id": r.shortId || "",
+        };
       }
     }
-    if (net === "ws")
-      p["ws-opts"] = { path: ss.wsSettings?.path || "/", headers: ss.wsSettings?.headers || {} };
-    else if (net === "grpc")
-      p["grpc-opts"] = { "grpc-service-name": ss.grpcSettings?.serviceName || "" };
+    applyXrayTransport(p, ss, network, httpUpgrade);
     return p as ProxyConfig;
   }
   if (ob?.protocol === "trojan") {
-    const s = ob.settings?.servers?.[0];
+    const s = ob.settings?.servers?.[0] ?? (ob.settings?.address ? ob.settings : undefined);
     if (!s) return null;
     const ss = ob.streamSettings || {};
-    const net = ss.network || "tcp";
+    const { network, httpUpgrade } = normalizeXrayNetwork(ss.method ?? ss.network ?? "tcp");
     const p: Record<string, unknown> = {
       name: remark || ob.tag || `${s.address}:${s.port}`,
       type: "trojan",
@@ -361,21 +621,32 @@ export function v2rayOutboundToMihomo(ob: any, remark?: string): ProxyConfig | n
       port: Number(s.port) || 443,
       password: s.password,
       udp: true,
-      network: net === "h2" ? "http" : net,
+      network,
     };
-    const t = ss.tlsSettings || {};
+    const sec = ss.security || "none";
+    const t = sec === "reality" ? ss.realitySettings || {} : ss.tlsSettings || {};
     if (t.serverName) p.sni = t.serverName;
-    if (t.fingerprint) p["client-fingerprint"] = t.fingerprint;
-    if (net === "ws")
-      p["ws-opts"] = { path: ss.wsSettings?.path || "/", headers: ss.wsSettings?.headers || {} };
+    const fp = normalizeFingerprint(t.fingerprint);
+    if (fp) p["client-fingerprint"] = fp;
+    const alpn = parseAlpnList(t.alpn);
+    if (alpn) p.alpn = alpn;
+    if (t.allowInsecure === true) p["skip-cert-verify"] = true;
+    if (sec === "reality") {
+      const r = ss.realitySettings || {};
+      p["reality-opts"] = {
+        "public-key": r.publicKey || r.password || "",
+        "short-id": r.shortId || "",
+      };
+    }
+    applyXrayTransport(p, ss, network, httpUpgrade);
     return p as ProxyConfig;
   }
   if (ob?.protocol === "vmess") {
-    const vnext = ob.settings?.vnext?.[0];
-    const user = vnext?.users?.[0];
+    const vnext = ob.settings?.vnext?.[0] ?? (ob.settings?.address ? ob.settings : undefined);
+    const user = ob.settings?.vnext?.[0]?.users?.[0] ?? (ob.settings?.id ? ob.settings : undefined);
     if (!vnext || !user) return null;
     const ss = ob.streamSettings || {};
-    const net = ss.network || "tcp";
+    const { network, httpUpgrade } = normalizeXrayNetwork(ss.method ?? ss.network ?? "tcp");
     const p: Record<string, unknown> = {
       name: remark || ob.tag || `${vnext.address}:${vnext.port}`,
       type: "vmess",
@@ -385,15 +656,27 @@ export function v2rayOutboundToMihomo(ob: any, remark?: string): ProxyConfig | n
       alterId: user.alterId ?? 0,
       cipher: user.security || "auto",
       udp: true,
-      network: net === "h2" ? "http" : net,
+      network,
     };
-    if ((ss.security || "none") === "tls") {
+    const sec = ss.security || "none";
+    if (sec === "tls" || sec === "reality") {
       p.tls = true;
-      const t = ss.tlsSettings || {};
+      const t = sec === "reality" ? ss.realitySettings || {} : ss.tlsSettings || {};
       p.servername = t.serverName || vnext.address;
+      const fp = normalizeFingerprint(t.fingerprint);
+      if (fp) p["client-fingerprint"] = fp;
+      const alpn = parseAlpnList(t.alpn);
+      if (alpn) p.alpn = alpn;
+      if (t.allowInsecure === true) p["skip-cert-verify"] = true;
+      if (sec === "reality") {
+        const r = ss.realitySettings || {};
+        p["reality-opts"] = {
+          "public-key": r.publicKey || r.password || "",
+          "short-id": r.shortId || "",
+        };
+      }
     }
-    if (net === "ws")
-      p["ws-opts"] = { path: ss.wsSettings?.path || "/", headers: ss.wsSettings?.headers || {} };
+    applyXrayTransport(p, ss, network, httpUpgrade);
     return p as ProxyConfig;
   }
   return null; // freedom/blackhole/direct skipped

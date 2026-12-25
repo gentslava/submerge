@@ -109,6 +109,16 @@ describe("gateway config", () => {
       "nameserver-policy": { "+.lan": ["192.168.1.1"] },
       "direct-nameserver-follow-policy": true,
     });
+    expect(cfg.dns["fake-ip-filter"]).toEqual(
+      expect.arrayContaining([
+        "+.lan",
+        "+.ntp.org",
+        "time.*.com",
+        "+.stun.*",
+        "connectivitycheck.gstatic.com",
+        "+.msftconnecttest.com",
+      ]),
+    );
     expect(JSON.stringify(cfg.dns)).not.toContain('"system"');
     expect(cfg.rules.indexOf("DOMAIN,fastly.jsdelivr.net,DIRECT")).toBeLessThan(
       cfg.rules.indexOf(
@@ -160,7 +170,7 @@ describe("gateway config", () => {
       "DOMAIN-SUFFIX,forced.ru,ch-forced",
       `RULE-SET,${ruleProviderName({ url: "file://published/ru.txt", behavior: "domain" })},DIRECT`,
       "GEOIP,RU,DIRECT",
-      "MATCH,AUTO",
+      "MATCH,PROXY",
     ].map((rule) => rules.indexOf(rule));
     expect(positions.every((p) => p >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -178,8 +188,12 @@ describe("gateway config", () => {
   it("rejects empty VPN groups instead of silently selecting DIRECT", () => {
     const cfg = config(channels.map((c) => (c.target === "proxy" ? { ...c, proxies: [] } : c)));
     expect(cfg.rules).not.toContain("MATCH,DIRECT");
-    expect(cfg.rules.at(-1)).toBe("MATCH,AUTO");
+    expect(cfg.rules.at(-1)).toBe("MATCH,PROXY");
     for (const group of cfg["proxy-groups"]) expect(group.proxies).not.toContain("DIRECT");
+    expect(cfg["proxy-groups"].find((g) => g.name === "PROXY")?.proxies).toEqual([
+      "AUTO",
+      "REJECT",
+    ]);
     expect(cfg["proxy-groups"].find((g) => g.name === "AUTO")?.proxies).toEqual(["REJECT"]);
     expect(cfg["rule-providers"]).toHaveProperty(
       ruleProviderName({ url: "file://published/notblocked.txt", behavior: "domain" }),
@@ -190,7 +204,7 @@ describe("gateway config", () => {
     const cfg = config(
       channels.map((c) => (c.id === "default" && c.target === "proxy" ? { ...c, race: [] } : c)),
     );
-    expect(cfg.rules.at(-1)).toBe("MATCH,AUTO");
+    expect(cfg.rules.at(-1)).toBe("MATCH,PROXY");
     expect(cfg["proxy-groups"].find((g) => g.name === "AUTO")?.proxies).toEqual(["REJECT"]);
     expect(cfg.rules).toContain("DOMAIN,vpn.example.com,DIRECT");
   });

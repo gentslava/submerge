@@ -12,8 +12,10 @@ import { asc, eq } from "drizzle-orm";
 import type { MihomoProxy, ProxiesResponse } from "../../clients/mihomo.js";
 import {
   getDelay,
+  getGroupDelay,
   getProxies,
   historyForUrl,
+  MihomoDelayError,
   reloadConfig,
   selectProxy,
 } from "../../clients/mihomo.js";
@@ -560,21 +562,38 @@ export interface ProxyMeta {
   security: "reality" | "tls" | "none" | "amneziawg";
 }
 
-// Derive a name → { network, security } lookup from stored proxy configs. First
-// entry wins for duplicate names (same-named servers get collapsed into one group).
+const IMPLICIT_TLS_TYPES = new Set(["trojan", "hysteria2", "tuic", "anytls"]);
+
+function deriveProxyMeta(p: ProxyConfig): ProxyMeta {
+  const network = typeof p.network === "string" ? p.network : undefined;
+  const security: ProxyMeta["security"] = p["amnezia-wg-option"]
+    ? "amneziawg"
+    : p["reality-opts"]
+      ? "reality"
+      : p.tls === true || IMPLICIT_TLS_TYPES.has(p.type.toLowerCase())
+        ? "tls"
+        : "none";
+  return network !== undefined ? { network, security } : { security };
+}
+
+// Derive a name → { network, security } lookup from stored proxy configs.
+// Covers both single proxy names and post-collapse member names (`${base} #n`)
+// so expanded collapsed subgroups display each member's real transport/security.
 export function proxyMeta(proxies: ProxyConfig[]): Map<string, ProxyMeta> {
   const map = new Map<string, ProxyMeta>();
-  for (const p of proxies) {
-    if (map.has(p.name)) continue;
-    const network = typeof p.network === "string" ? p.network : undefined;
-    const security = p["amnezia-wg-option"]
-      ? "amneziawg"
-      : p["reality-opts"]
-        ? "reality"
-        : p.tls === true
-          ? "tls"
-          : "none";
-    map.set(p.name, network !== undefined ? { network, security } : { security });
+  for (const entry of groupProxies(proxies)) {
+    if (entry.kind === "single") {
+      if (!map.has(entry.proxy.name)) map.set(entry.proxy.name, deriveProxyMeta(entry.proxy));
+      continue;
+    }
+    if (!map.has(entry.base) && entry.members[0]) {
+      map.set(entry.base, deriveProxyMeta(entry.members[0]));
+    }
+    for (let i = 0; i < entry.members.length; i++) {
+      const member = entry.members[i] as ProxyConfig;
+      const memberName = `${entry.base} #${i + 1}`;
+      if (!map.has(memberName)) map.set(memberName, deriveProxyMeta(member));
+    }
   }
   return map;
 }
@@ -613,13 +632,21 @@ export function toNodeView(
       const active = info.now ? proxies[info.now] : undefined;
       const aDelays = delaysOf(active);
       const members: NodeMember[] = info.all.map((m) => {
-        const mDelays = delaysOf(proxies[m]);
-        return {
+        const mInfo = proxies[m];
+        const mDelays = delaysOf(mInfo);
+        const member: NodeMember = {
           name: m,
           delay: lastDelay(mDelays),
           history: mDelays,
           active: m === info.now,
         };
+        if (mInfo?.type) member.type = mInfo.type;
+        const pm = meta?.get(m);
+        if (pm) {
+          if (pm.network) member.network = pm.network;
+          member.security = pm.security;
+        }
+        return member;
       });
       return {
         name,
@@ -675,12 +702,20 @@ export function mergeDbInventory(
     // mark them so the UI can grey them + offer to re-include.
     const isExcluded = excluded.has(name);
     if (entry.kind === "group") {
-      const members: NodeMember[] = entry.members.map((m) => ({
-        name: m.name,
-        delay: null,
-        history: [],
-        active: false,
-      }));
+      const members: NodeMember[] = entry.members.map((m, i) => {
+        const memberName = `${name} #${i + 1}`;
+        const pm = meta.get(memberName) ?? deriveProxyMeta(m);
+        const member: NodeMember = {
+          name: memberName,
+          delay: null,
+          history: [],
+          active: false,
+          type: m.type,
+          security: pm.security,
+        };
+        if (pm.network) member.network = pm.network;
+        return member;
+      });
       const item: NodeItem = {
         name,
         type: entry.members[0]?.type ?? "unknown",
@@ -725,13 +760,46 @@ export async function listNodes(db: Db): Promise<NodeView> {
   return view;
 }
 
-export async function testDelay(name: string, url?: string): Promise<number> {
+export interface DelayProbeOutcome {
+  delay: number;
+  error?: unknown;
+  elapsedMs: number;
+}
+
+export async function testDelayWithDiagnostics(
+  name: string,
+  url?: string,
+  isGroup = false,
+): Promise<DelayProbeOutcome> {
+  const startedAt = Date.now();
+  if (isGroup) {
+    try {
+      const delays = await getGroupDelay(name, url);
+      const positive = Object.values(delays).filter((d) => d > 0);
+      return {
+        delay: positive.length > 0 ? Math.min(...positive) : 0,
+        elapsedMs: Date.now() - startedAt,
+      };
+    } catch (error) {
+      // Only fall back to single-proxy delay if mihomo reports the group does
+      // not exist (404); 503/504/timeout already tested the group and shouldn't
+      // pay a second full timeout round-trip.
+      if (!(error instanceof MihomoDelayError && error.status === 404)) {
+        return { delay: 0, error, elapsedMs: Date.now() - startedAt };
+      }
+    }
+  }
   try {
     const { delay } = await getDelay(name, url);
-    return delay;
-  } catch {
-    return 0; // timeout / unreachable node; the UI renders 0 as timeout immediately
+    return { delay, elapsedMs: Date.now() - startedAt };
+  } catch (error) {
+    return { delay: 0, error, elapsedMs: Date.now() - startedAt };
   }
+}
+
+export async function testDelay(name: string, url?: string, isGroup = false): Promise<number> {
+  const outcome = await testDelayWithDiagnostics(name, url, isGroup);
+  return outcome.delay;
 }
 
 export async function selectNode(db: Db, group: string, name: string): Promise<void> {

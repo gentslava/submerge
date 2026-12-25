@@ -73,14 +73,8 @@ export class LiveHub {
       this.lastView = view;
       this.setHealth(true);
       this.emit({ type: "nodeUpdate", view });
-      if (this.deps.afterView) {
-        try {
-          await this.deps.afterView(view);
-        } catch {
-          /* controller error — must not affect health or abort the poll */
-        }
-      }
       // Cumulative byte totals — best-effort, must not affect health or abort the poll.
+      // Runs before afterView so passive bandwidth sampling can reuse the same /connections snapshot.
       if (this.deps.fetchTotals) {
         try {
           const totals = await this.deps.fetchTotals();
@@ -88,6 +82,13 @@ export class LiveHub {
           this.emit({ type: "totals", up: totals.up, down: totals.down });
         } catch {
           /* /connections unavailable — keep last known totals */
+        }
+      }
+      if (this.deps.afterView) {
+        try {
+          await this.deps.afterView(view);
+        } catch {
+          /* controller error — must not affect health or abort the poll */
         }
       }
     } catch (err) {

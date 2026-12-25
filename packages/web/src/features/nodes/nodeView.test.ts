@@ -6,6 +6,7 @@ import {
   groupNodes,
   latencyClass,
   latencyLabel,
+  probeErrorTitle,
   realNodes,
   securityBadge,
   serverCountLabel,
@@ -41,10 +42,21 @@ describe("nodeView", () => {
     expect(latencyClass(500)).toBe("slow");
     expect(latencyClass(610)).toBe("slow");
   });
-  it("labels latency", () => {
+  it("labels latency and distinguishes fast handshake errors from timeouts", () => {
     expect(latencyLabel(null)).toBe("— ms");
     expect(latencyLabel(0)).toBe("timeout");
-    expect(latencyLabel(330)).toBe("330 ms");
+    expect(latencyLabel(0, { kind: "timeout", elapsedMs: 5000 })).toBe("timeout");
+    expect(latencyLabel(0, { kind: "error", status: 503, elapsedMs: 120 })).toBe("ошибка");
+    expect(latencyLabel(330, { kind: "error", status: 503, elapsedMs: 120 })).toBe("330 ms");
+    expect(
+      probeErrorTitle(0, {
+        kind: "error",
+        status: 503,
+        elapsedMs: 120,
+        detail: "bad handshake",
+      }),
+    ).toBe("Ошибка подключения · HTTP 503 · 120 ms · bad handshake");
+    expect(probeErrorTitle(330, { kind: "error", status: 503, elapsedMs: 120 })).toBeUndefined();
   });
   it("filters pseudo modes from real nodes", () => {
     const nodes = realNodes([

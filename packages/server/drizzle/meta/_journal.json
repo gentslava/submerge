@@ -106,6 +106,13 @@
       "when": 1797530060299,
       "tag": "0014_latency_history",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1798181065156,
+      "tag": "0015_source_client_profile",
+      "breakpoints": true
     }
   ]
 }

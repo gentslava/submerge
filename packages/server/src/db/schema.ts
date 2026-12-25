@@ -40,6 +40,11 @@ export const sources = sqliteTable("sources", {
   label: text("label").notNull(),
   // X-Hwid flag: device-bound providers require hardware ID header.
   hwid: integer("hwid", { mode: "boolean" }).notNull().default(false),
+  // Subscription client profile (User-Agent negotiation): "clash" sends clash.meta,
+  // "happ" sends Happ/3.0.0 so providers serving richer Xray JSON profiles return them.
+  clientProfile: text("client_profile", { enum: ["clash", "happ"] })
+    .notNull()
+    .default("clash"),
   enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
   sortOrder: integer("sort_order").notNull().default(0),
   // Snapshot of the full proxy objects parsed from this source (used to generate

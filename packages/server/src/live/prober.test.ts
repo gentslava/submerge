@@ -373,3 +373,55 @@ it("sweeps standby nodes start-to-start despite response time and pulse jitter",
     }
   }
 });
+
+it("triggers probeGroup when a collapsed subgroup's active member fails and fills subgroup lastKnown", async () => {
+  const probe = vi.fn(async () => {
+    throw new Error("handshake failed");
+  });
+  const probeGroup = vi.fn(async () => ({ "G #1": 0, "G #2": 120 }));
+  const prober = new Prober({
+    probe,
+    probeGroup,
+    getProbeConfig: () => ({ url: PROBE_URL, intervalSec: 30 }),
+    pulseMs: 5000,
+    now: () => T0,
+  });
+  const snapshot = resp(["G"]);
+  snapshot.proxies.G = { name: "G", type: "URLTest", all: ["G #1", "G #2"], now: "G #1" };
+  snapshot.proxies["G #1"] = {
+    name: "G #1",
+    type: "vless",
+    extra: { [PROBE_URL]: { history: [{ time: new Date(T0 - 60_000).toISOString(), delay: 95 }] } },
+  };
+  snapshot.proxies["G #2"] = {
+    name: "G #2",
+    type: "vless",
+    extra: {
+      [PROBE_URL]: { history: [{ time: new Date(T0 - 60_000).toISOString(), delay: 140 }] },
+    },
+  };
+  prober.observe(snapshot);
+
+  // Post-reload blank view restores member + group delays from lastKnown.
+  const filled = prober.fillLastKnown({
+    now: "AUTO",
+    autoNow: "G",
+    all: [
+      {
+        name: "G",
+        type: "URLTest",
+        delay: null,
+        history: [],
+        members: [
+          { name: "G #1", delay: null, history: [], active: true },
+          { name: "G #2", delay: null, history: [], active: false },
+        ],
+      },
+    ],
+  });
+  expect(filled.all[0]?.delay).toBe(95);
+  expect(filled.all[0]?.members?.map((m) => m.delay)).toEqual([95, 140]);
+
+  await prober.tick("G #1");
+  expect(probeGroup).toHaveBeenCalledWith("G", PROBE_URL);
+});

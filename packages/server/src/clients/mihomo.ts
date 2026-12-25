@@ -128,6 +128,26 @@ export function historyForUrl(
 
 const delayResponseSchema = z.object({ delay: z.number().nonnegative() });
 export type DelayResponse = z.infer<typeof delayResponseSchema>;
+const groupDelayResponseSchema = z.record(z.string(), z.number().nonnegative());
+export type GroupDelayResponse = z.infer<typeof groupDelayResponseSchema>;
+
+export class MihomoDelayError extends Error {
+  readonly status: number;
+  readonly elapsedMs: number;
+  readonly detail: string | undefined;
+
+  constructor(name: string, status: number, elapsedMs: number, detail?: string) {
+    super(
+      detail
+        ? `mihomo delay for "${name}" returned HTTP ${status}: ${detail}`
+        : `mihomo delay for "${name}" returned HTTP ${status}`,
+    );
+    this.name = "MihomoDelayError";
+    this.status = status;
+    this.elapsedMs = elapsedMs;
+    this.detail = detail;
+  }
+}
 
 const mihomoVersionSchema = z.object({ version: z.string().min(1) });
 export interface MihomoVersion {
@@ -355,8 +375,25 @@ export async function getRules(signal?: AbortSignal): Promise<ActiveRulesRespons
 // configured test URL so the chart/ping measure the same target AUTO selects on.
 export interface DelayOptions {
   timeoutMs?: number;
-  expected?: "200-399";
+  expected?: string;
   signal?: AbortSignal;
+}
+
+function defaultExpectedForUrl(url: string): string {
+  return url.includes("generate_204") ? "204" : "200-399";
+}
+
+const mihomoErrorSchema = z.object({ message: z.string() });
+
+async function readMihomoErrorMessage(response: Response): Promise<string | undefined> {
+  try {
+    const parsed = mihomoErrorSchema.safeParse(await response.json());
+    if (!parsed.success) return undefined;
+    const message = parsed.data.message.trim();
+    return message || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function getDelay(
@@ -366,15 +403,47 @@ export async function getDelay(
 ): Promise<DelayResponse> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const query = new URLSearchParams({ timeout: String(timeoutMs), url });
-  if (options.expected) query.set("expected", options.expected);
+  const expected = options.expected ?? defaultExpectedForUrl(url);
+  if (expected) query.set("expected", expected);
+  const startedAt = Date.now();
+  // Give the HTTP client +2s headroom over mihomo's internal probe timeout so
+  // mihomo's 503/504 JSON body arrives instead of being cut off by a racing abort.
   const r = await call(
     `/proxies/${encodeURIComponent(name)}/delay?${query.toString()}`,
     {},
     options.signal,
-    timeoutMs,
+    timeoutMs + 2000,
   );
-  if (!r.ok) throw new Error(`mihomo delay for "${name}" returned HTTP ${r.status}`);
+  if (!r.ok) {
+    const detail = await readMihomoErrorMessage(r);
+    throw new MihomoDelayError(name, r.status, Date.now() - startedAt, detail);
+  }
   return delayResponseSchema.parse(await r.json());
+}
+
+// Probe every member of a proxy-group (e.g. a collapsed url-test subgroup) and
+// let mihomo update its active `now` selection immediately.
+export async function getGroupDelay(
+  group: string,
+  url: string = TEST_URL,
+  options: DelayOptions = {},
+): Promise<GroupDelayResponse> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const query = new URLSearchParams({ timeout: String(timeoutMs), url });
+  const expected = options.expected ?? defaultExpectedForUrl(url);
+  if (expected) query.set("expected", expected);
+  const startedAt = Date.now();
+  const r = await call(
+    `/group/${encodeURIComponent(group)}/delay?${query.toString()}`,
+    {},
+    options.signal,
+    timeoutMs + 2000,
+  );
+  if (!r.ok) {
+    const detail = await readMihomoErrorMessage(r);
+    throw new MihomoDelayError(group, r.status, Date.now() - startedAt, detail);
+  }
+  return groupDelayResponseSchema.parse(await r.json());
 }
 
 interface ProxyBody {
@@ -491,6 +560,18 @@ export async function getTotals(): Promise<TrafficTotals> {
   if (!r.ok) throw new Error(`mihomo /connections returned HTTP ${r.status}`);
   const { downloadTotal, uploadTotal } = connectionsTotalsSchema.parse(await r.json());
   return { up: uploadTotal, down: downloadTotal };
+}
+
+// Snapshot of active connections + cumulative totals from ONE /connections call.
+export async function getConnectionsSnapshot(
+  signal?: AbortSignal,
+): Promise<{ connections: MihomoConnection[]; totals: TrafficTotals }> {
+  const r = await call("/connections", {}, signal);
+  if (!r.ok) throw new Error(`mihomo /connections returned HTTP ${r.status}`);
+  const raw = await r.json();
+  const { downloadTotal, uploadTotal } = connectionsTotalsSchema.parse(raw);
+  const { connections } = connectionsResponseSchema.parse(raw);
+  return { connections, totals: { up: uploadTotal, down: downloadTotal } };
 }
 
 // Snapshot of active connections. Reuses the /connections endpoint (getTotals reads

@@ -54,6 +54,22 @@ describe("fetchSubscription", () => {
     expect(seen[0]?.get("x-hwid")).toBeNull();
     expect(seen[1]?.get("x-hwid")).toBe("HW");
     expect(seen[1]?.get("x-device-os")).toBe("Android");
+    expect(seen[1]?.get("x-ver-os")).toBe("14");
+    expect(seen[1]?.get("x-device-model")).toBe("Android");
+  });
+
+  it("sends Happ/3.0.0 User-Agent when clientProfile is happ", async () => {
+    const seen: Headers[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) => {
+        seen.push(new Headers(init?.headers));
+        return text("proxies:\n  - {name: A, type: vless, server: ex.com, port: 443, uuid: u}\n");
+      }),
+    );
+    await fetchSubscription("https://ex.com/sub", true, "HW", "happ");
+    expect(seen[0]?.get("user-agent")).toBe("Happ/3.0.0");
+    expect(seen[0]?.get("x-hwid")).toBe("HW");
   });
 
   it("throws on a non-ok subscription response", async () => {
@@ -177,6 +193,27 @@ describe("ingestHapp", () => {
       }),
     );
 
+  it("uses captured decoder headers directly without triggering a secondary fetch", async () => {
+    const secondary = vi.fn(() => text("unused"));
+    stubFetch(
+      {
+        ok: true,
+        url: "https://ex.com/s",
+        body: "proxies:\n  - {name: H, type: vless, server: ex.com, port: 443, uuid: u}\n",
+        headers: {
+          "profile-title": "Happ Direct",
+          "profile-update-interval": "1",
+        },
+      },
+      secondary,
+    );
+    const res = await ingestHapp("happ://crypt5/abc", true, "HW");
+    expect(res.proxies[0]?.name).toBe("H");
+    expect(res.info.title).toBe("Happ Direct");
+    expect(res.info.updateHours).toBe(1);
+    expect(secondary).not.toHaveBeenCalled();
+  });
+
   it("falls back to the decoded url when the body is empty", async () => {
     stubFetch({ ok: true, url: "https://ex.com/s", body: "" }, () =>
       text("proxies:\n  - {name: F, type: vless, server: ex.com, port: 443, uuid: u}\n"),
@@ -202,5 +239,26 @@ describe("ingestHapp", () => {
     await expect(ingestHapp("happ://crypt5/abc", false)).rejects.toThrow(/not recognized/);
     // The raw HTTP 503 from the fallback must not leak out.
     await expect(ingestHapp("happ://crypt5/abc", false)).rejects.not.toThrow(/HTTP 503/);
+  });
+
+  it("parses non-ASCII Cyrillic/emoji captured headers without throwing ByteString TypeError", async () => {
+    const secondary = vi.fn(() => text("unused"));
+    stubFetch(
+      {
+        ok: true,
+        url: "https://ex.com/s",
+        body: "proxies:\n  - { name: F, type: vless, server: s.com, port: 443, uuid: u }",
+        headers: {
+          "profile-title": "🦄 Opengate : Умный VPN",
+          "subscription-userinfo": "upload=10; download=20; total=100",
+        },
+      },
+      secondary,
+    );
+    const res = await ingestHapp("happ://crypt5/abc", false);
+    expect(res.info.title).toBe("🦄 Opengate : Умный VPN");
+    expect(res.info.used).toBe(30);
+    expect(res.info.total).toBe(100);
+    expect(secondary).not.toHaveBeenCalled();
   });
 });

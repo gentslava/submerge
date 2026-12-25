@@ -167,7 +167,7 @@ describe.each([
             "proxy-groups": Array<{ name: string; proxies: string[] }>;
           };
           expect(config.rules.at(-1)).toBe(
-            desiredRoute === "direct" ? "MATCH,DIRECT" : "MATCH,AUTO",
+            desiredRoute === "direct" ? "MATCH,DIRECT" : "MATCH,PROXY",
           );
           expect(config.rules.some((rule) => rule.startsWith("DOMAIN-SUFFIX,docker.io,"))).toBe(
             true,

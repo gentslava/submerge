@@ -18,7 +18,7 @@ import {
 } from "@submerge/shared";
 import * as yaml from "js-yaml";
 import { env } from "../../config/env.js";
-import { sameProxy } from "../../lib/proxy-identity.js";
+import { proxyFingerprint } from "../../lib/proxy-identity.js";
 import type { GatewayProfile, NetworkProfile } from "../gateway/engine-settings.js";
 import { dedupeNames, groupProxies, type UrlTestTuning, urlTestTuning } from "./config.js";
 
@@ -131,20 +131,18 @@ function allocateSubGroupName(
 // some channel's bare proxy will use.
 function collectSingleProxyNames(orderedChannels: ProxyChannelConfigInput[]): Set<string> {
   const names = new Set<string>();
-  const claimed: ProxyConfig[] = [];
-  const remember = (proxy: ProxyConfig): void => {
-    if (!claimed.some((candidate) => sameProxy(candidate, proxy))) claimed.push(proxy);
-  };
+  const claimed = new Set<string>();
   for (const channel of orderedChannels) {
     for (const entry of groupProxies(channel.proxies)) {
       if (entry.kind === "single") {
-        if (!claimed.some((candidate) => sameProxy(candidate, entry.proxy))) {
+        const fp = proxyFingerprint(entry.proxy);
+        if (!claimed.has(fp)) {
           names.add(entry.proxy.name);
+          claimed.add(fp);
         }
-        remember(entry.proxy);
         continue;
       }
-      for (const member of entry.members) remember(member);
+      for (const member of entry.members) claimed.add(proxyFingerprint(member));
     }
   }
   return names;
@@ -251,28 +249,52 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// Modern Xray-core REALITY servers (v26.9.8+) require the X25519MLKEM768 key
-// share in TLS ClientHello, while mihomo defaults `support-x25519mlkem768` to
-// false. Enable it whenever a REALITY proxy (non-empty `public-key`) does not
-// explicitly specify the flag (preserving an explicit `false` opt-out while
-// treating absent or YAML `null` values as unset).
-function withDefaultRealityOpts(proxy: ProxyConfig): ProxyConfig {
-  const realityOpts = proxy["reality-opts"];
+const TLS_FINGERPRINT_PROXY_TYPES = new Set(["vless", "vmess", "trojan", "anytls"]);
+const IMPLICIT_TLS_PROXY_TYPES = new Set(["trojan", "anytls"]);
+
+// Normalize per-proxy TLS/REALITY fields for modern mihomo & Xray servers:
+// 1. Modern Xray-core REALITY servers (v26.9.8+) require X25519MLKEM768 while
+//    mihomo defaults `support-x25519mlkem768` to false. Enable it whenever a
+//    REALITY proxy (non-empty `public-key`) omits the flag (preserving explicit
+//    `false` opt-outs while treating absent or YAML `null` values as unset).
+// 2. Per-proxy `client-fingerprint` (mihomo deprecated `global-client-fingerprint`):
+//    map Xray's `"randomized"` → `"random"`, and default `"chrome"` on TLS/REALITY
+//    TCP-family proxies that omit `client-fingerprint`.
+function normalizeProxyForEngine(proxy: ProxyConfig): ProxyConfig {
+  let out = proxy;
+  const realityOpts = out["reality-opts"];
   if (
-    !isRecord(realityOpts) ||
-    typeof realityOpts["public-key"] !== "string" ||
-    realityOpts["public-key"].trim() === "" ||
-    realityOpts["support-x25519mlkem768"] != null
+    isRecord(realityOpts) &&
+    typeof realityOpts["public-key"] === "string" &&
+    realityOpts["public-key"].trim() !== "" &&
+    realityOpts["support-x25519mlkem768"] == null
   ) {
-    return proxy;
+    out = {
+      ...out,
+      "reality-opts": {
+        ...realityOpts,
+        "support-x25519mlkem768": true,
+      },
+    };
   }
-  return {
-    ...proxy,
-    "reality-opts": {
-      ...realityOpts,
-      "support-x25519mlkem768": true,
-    },
-  };
+  const fp = out["client-fingerprint"];
+  if (typeof fp === "string" && fp.trim() !== "") {
+    if (fp.trim().toLowerCase() === "randomized") {
+      out = { ...out, "client-fingerprint": "random" };
+    }
+  } else {
+    const type = out.type.toLowerCase();
+    const usesTls =
+      IMPLICIT_TLS_PROXY_TYPES.has(type) || out.tls === true || isRecord(out["reality-opts"]);
+    if (TLS_FINGERPRINT_PROXY_TYPES.has(type) && usesTls) {
+      out = { ...out, "client-fingerprint": "chrome" };
+    }
+  }
+  return out;
+}
+
+function expectedStatusForUrl(url: string): string {
+  return url.includes("generate_204") ? "204" : "200-399";
 }
 
 // The single rule that routes the speed-test host through the hidden PROBE group,
@@ -307,7 +329,6 @@ function buildRules(
   nonDefault: ChannelConfigInput[],
   noProxies: boolean,
   defaultGroupName: string,
-  nonDefaultProxyCount: number,
   managedDomainRules?: ManagedDomainRulesProviderInput,
   defaultProviders: RuleProviderRef[] = [],
   directDefault = false,
@@ -364,15 +385,10 @@ function buildRules(
       appendCidrRule(rules, rawCidr, target);
     }
   }
-  // Default-only stays on the legacy PROXY catch-all (so config.test.ts holds);
-  // once other channels exist the catch-all is the default channel's own group.
-  rules.push(
-    directDefault
-      ? "MATCH,DIRECT"
-      : nonDefaultProxyCount === 0
-        ? "MATCH,PROXY"
-        : `MATCH,${defaultGroupName}`,
-  );
+  // Catch-all targets PROXY (which defaults to AUTO, its first member) so manual
+  // node selection on the Nodes screen actually overrides default traffic even
+  // when non-default channels exist.
+  rules.push(directDefault ? "MATCH,DIRECT" : "MATCH,PROXY");
   return rules;
 }
 
@@ -420,7 +436,7 @@ function buildGatewayRules(
     channels: ChannelConfigInput[],
     managed?: ManagedDomainRulesProviderInput,
   ) =>
-    buildRules(channels, false, defaultGroupName, 1, managed)
+    buildRules(channels, false, defaultGroupName, managed)
       .slice(0, -1)
       .map((rule) => (rule.startsWith("GEOIP,") ? rule.replace(/,no-resolve$/u, "") : rule));
   rules.push(
@@ -441,9 +457,17 @@ function buildGatewayRules(
       })),
     ),
   );
-  rules.push(`MATCH,${directDefault ? "DIRECT" : defaultGroupName}`);
+  rules.push(`MATCH,${directDefault ? "DIRECT" : "PROXY"}`);
   return [...new Set(rules)];
 }
+
+const GATEWAY_FAKE_IP_FILTER_DEFAULTS = [
+  "+.ntp.org",
+  "time.*.com",
+  "+.stun.*",
+  "connectivitycheck.gstatic.com",
+  "+.msftconnecttest.com",
+] as const;
 
 function gatewayNetworkConfig(
   gateway: GatewayProfile,
@@ -458,7 +482,12 @@ function gatewayNetworkConfig(
       "enhanced-mode": "fake-ip",
       "fake-ip-range": gateway.fakeIpRange,
       "fake-ip-filter-mode": "blacklist",
-      "fake-ip-filter": gateway.localDomains.map((domain) => `+.${domain}`),
+      "fake-ip-filter": [
+        ...new Set([
+          ...gateway.localDomains.map((domain) => `+.${domain}`),
+          ...GATEWAY_FAKE_IP_FILTER_DEFAULTS,
+        ]),
+      ],
       "use-system-hosts": false,
       "respect-rules": false,
       nameserver: gateway.nameservers,
@@ -537,7 +566,7 @@ export function buildMultiConfigDocument(
   const ordered = defaultChannel ? [defaultChannel, ...nonDefaultProxy] : [...nonDefaultProxy];
 
   const flat: ProxyConfig[] = []; // global proxy definitions, pre-dedupe
-  const claimed: Array<{ proxy: ProxyConfig; flatIndex: number }> = [];
+  const claimed = new Map<string, number>();
   // One namespace for all group names (mihomo requires them unique). Seed with
   // the reserved names, every channel's own group name, and every channel's
   // bare proxy names — the joint-uniqueness guard (see collectSingleProxyNames).
@@ -547,17 +576,21 @@ export function buildMultiConfigDocument(
 
   const builds = new Map<string, ChannelBuild>();
   const allSubGroups: SubGroupSpec[] = [];
+  // Deduplicate identical collapsed url-test subgroups across channels so 20+
+  // multi-outbound profiles shared across 4 channels don't multiply probe load.
+  const subGroupByKey = new Map<string, string>();
 
   for (const channel of ordered) {
     const tuning = urlTestTuning(channel.policy);
     const topLevel: TopLevelRef[] = [];
 
     const claim = (proxy: ProxyConfig, name: string): number => {
-      const existing = claimed.find((candidate) => sameProxy(candidate.proxy, proxy));
-      if (existing) return existing.flatIndex;
+      const fp = proxyFingerprint(proxy);
+      const existing = claimed.get(fp);
+      if (existing !== undefined) return existing;
       const index = flat.length;
       flat.push({ ...proxy, name });
-      claimed.push({ proxy, flatIndex: index });
+      claimed.set(fp, index);
       return index;
     };
 
@@ -570,8 +603,33 @@ export function buildMultiConfigDocument(
         });
         continue;
       }
+      const beforeFlatLen = flat.length;
+      const memberFlatIndices = entry.members.map((m, i) => claim(m, `${entry.base} #${i + 1}`));
+      const subKey = JSON.stringify({
+        members: memberFlatIndices,
+        url: tuning.url,
+        interval: tuning.interval,
+        tolerance: tuning.tolerance,
+        lazy: tuning.lazy,
+      });
+      const reused = subGroupByKey.get(subKey);
+      if (reused) {
+        topLevel.push({ kind: "subgroup", name: reused, raceName: entry.base });
+        continue;
+      }
       const name = allocateSubGroupName(usedSubGroupNames, channel, entry.base);
-      const memberFlatIndices = entry.members.map((m, i) => claim(m, `${name} #${i + 1}`));
+      // Rename ONLY newly-claimed flat members if the allocated subgroup name was
+      // suffixed — never overwrite proxy names already claimed by an earlier channel.
+      if (name !== entry.base) {
+        for (let i = 0; i < memberFlatIndices.length; i++) {
+          const idx = memberFlatIndices[i] as number;
+          const member = flat[idx];
+          if (idx >= beforeFlatLen && member && member.name === `${entry.base} #${i + 1}`) {
+            flat[idx] = { ...member, name: `${name} #${i + 1}` };
+          }
+        }
+      }
+      subGroupByKey.set(subKey, name);
       allSubGroups.push({ name, memberFlatIndices, tuning });
       topLevel.push({ kind: "subgroup", name, raceName: entry.base });
     }
@@ -589,7 +647,7 @@ export function buildMultiConfigDocument(
   // Bind only VPN sockets to WAN. DIRECT and LAN DNS must select their connected
   // interface through TUN's destination-aware interface finder.
   const unique = dedupeNames(flat, reservedGroupNames).map((proxy) => {
-    const normalized = withDefaultRealityOpts(proxy);
+    const normalized = normalizeProxyForEngine(proxy);
     return gateway ? { ...normalized, "interface-name": gateway.outboundInterface } : normalized;
   });
   const nameAt = (index: number): string => (unique[index] as ProxyConfig).name;
@@ -621,6 +679,7 @@ export function buildMultiConfigDocument(
         name: build.channel.groupName,
         type: "url-test",
         url: t.url,
+        "expected-status": expectedStatusForUrl(t.url),
         interval: t.interval,
         tolerance: t.tolerance,
         lazy: t.lazy,
@@ -664,6 +723,7 @@ export function buildMultiConfigDocument(
     name: spec.name,
     type: "url-test",
     url: spec.tuning.url,
+    "expected-status": expectedStatusForUrl(spec.tuning.url),
     interval: spec.tuning.interval,
     tolerance: spec.tuning.tolerance,
     lazy: spec.tuning.lazy,
@@ -730,8 +790,27 @@ export function buildMultiConfigDocument(
     mode: "rule",
     "log-level": "info",
     ipv6: false,
+    "unified-delay": true,
+    "tcp-concurrent": true,
+    "find-process-mode": "off",
+    "keep-alive-idle": 15,
+    "keep-alive-interval": 15,
+    "geodata-loader": "memconservative",
     "external-controller": "0.0.0.0:9090",
     secret,
+    profile: { "store-selected": true },
+    sniffer: {
+      enable: true,
+      "force-dns-mapping": true,
+      "parse-pure-ip": true,
+      "override-destination": true,
+      sniff: {
+        HTTP: { ports: [80, "8080-8880"], "override-destination": true },
+        TLS: { ports: [443, 8443] },
+        QUIC: { ports: [443, 8443] },
+      },
+      "skip-domain": ["Mijia Cloud", "+.push.apple.com"],
+    },
     ...(validationListeners.length > 0 ? { listeners: validationListeners } : {}),
     // Keep the host resolver for LAN/split DNS, but reject fake IPs owned by
     // another mihomo instance. Native DIRECT needs a real destination or a
@@ -776,7 +855,6 @@ export function buildMultiConfigDocument(
             nonDefault,
             noProxies,
             defaultGroupName,
-            nonDefaultProxy.length,
             managedDomainRules,
             defaultChannel?.ruleProviders ?? [],
             directDefault,

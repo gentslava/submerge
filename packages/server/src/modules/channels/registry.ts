@@ -78,7 +78,13 @@ export class ControllerRegistry {
     return ctrl;
   }
 
-  async runOnce({ backgroundProbes = false } = {}): Promise<void> {
+  async runOnce({
+    backgroundProbes = false,
+    proxies,
+  }: {
+    backgroundProbes?: boolean;
+    proxies?: ProxiesResponse;
+  } = {}): Promise<void> {
     const chs = this.deps.listChannels();
     // A disabled non-default channel is excluded from control entirely — it must
     // not be ticked/pinned. The Default always runs regardless of its own
@@ -98,7 +104,7 @@ export class ControllerRegistry {
       }
     }
     if (!active.length) return;
-    const px = (await this.deps.fetchProxies()).proxies;
+    const px = (proxies ?? (await this.deps.fetchProxies())).proxies;
     for (const ch of active) {
       const pending = this.boxes.get(ch.id);
       if (pending?.busy) {

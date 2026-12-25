@@ -56,6 +56,19 @@ export function SourcesScreen() {
     }),
   );
 
+  const clientProfileMutation = useMutation(
+    trpc.sources.setClientProfile.mutationOptions({
+      onSuccess: (data) => {
+        void qc.invalidateQueries({ queryKey: trpc.sources.list.queryKey() });
+        toast.success(
+          `Профиль клиента: ${data.source.clientProfile === "happ" ? "Happ" : "Clash"}`,
+        );
+        warnIfNotApplied(data.applied);
+      },
+      onError: (e) => toast.error(e.message),
+    }),
+  );
+
   const removeMutation = useMutation(
     trpc.sources.remove.mutationOptions({
       onSuccess: (data) => {
@@ -107,6 +120,9 @@ export function SourcesScreen() {
     ...(toggleMutation.isPending && toggleMutation.variables ? [toggleMutation.variables.id] : []),
     ...(refreshMutation.isPending && refreshMutation.variables
       ? [refreshMutation.variables.id]
+      : []),
+    ...(clientProfileMutation.isPending && clientProfileMutation.variables
+      ? [clientProfileMutation.variables.id]
       : []),
     ...(removeMutation.isPending && removeMutation.variables ? [removeMutation.variables.id] : []),
   ]);
@@ -169,6 +185,9 @@ export function SourcesScreen() {
                   onToggle={() => toggleMutation.mutate({ id: source.id })}
                   onRefresh={() => refreshMutation.mutate({ id: source.id })}
                   onRemove={() => removeMutation.mutate({ id: source.id })}
+                  onClientProfileChange={(clientProfile) =>
+                    clientProfileMutation.mutate({ id: source.id, clientProfile })
+                  }
                 />
               ))}
             </SortableContext>

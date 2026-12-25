@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { AddSourceInput, Source } from "@submerge/shared";
+import type { AddSourceInput, Source, SourceClientProfile } from "@submerge/shared";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { HappDecoderError } from "../../clients/happDecoder.js";
@@ -84,6 +84,7 @@ function toSource(row: typeof sources.$inferSelect): Source {
     value: row.value,
     label: row.label,
     hwid: row.hwid,
+    clientProfile: row.clientProfile,
     enabled: row.enabled,
     sortOrder: row.sortOrder,
     proxies: row.proxies,
@@ -111,9 +112,14 @@ export async function addSource(
   // CONFLICT (not a generic error): the client clears the input on this code —
   // the source already exists, so there's nothing to fix and retry.
   if (existing) throw new TRPCError({ code: "CONFLICT", message: "Источник уже добавлен" });
-  const useHwid = input.hwid && detectKind(value) !== "node";
+  const detected = detectKind(value);
+  const useHwid = input.hwid && detected !== "node";
+  const clientProfile: SourceClientProfile =
+    detected === "sub" && extractSubUrl(value) !== null
+      ? (input.clientProfile ?? "clash")
+      : "clash";
   const hwid = useHwid ? getOrCreateHwid(db, hwidFile) : "";
-  const result = await ingestSource(value, useHwid, hwid);
+  const result = await ingestSource(value, useHwid, hwid, clientProfile);
   // Second dedup gate, post-ingest: the raw value can differ for the SAME
   // subscription (happ crypt5 ciphertexts are non-deterministic; deep-links wrap
   // the same URL) — compare by the resolved sub URL.
@@ -138,6 +144,7 @@ export async function addSource(
       subUrl: result.subUrl,
       label: result.label,
       hwid: useHwid,
+      clientProfile,
       sortOrder,
       proxies: result.proxies,
       meta: result.meta,
@@ -175,7 +182,7 @@ export async function refreshSource(
   }
   let result: Awaited<ReturnType<typeof ingestSource>>;
   try {
-    result = await ingestSource(row.value, row.hwid, hwid);
+    result = await ingestSource(row.value, row.hwid, hwid, row.clientProfile);
   } catch (error) {
     const category = sourceRefreshErrorCategory(error);
     let stage: SourceRefreshStage = "validate";
@@ -242,6 +249,38 @@ export async function toggleSource(
     .get();
   const { applied } = await applyConfig(db, configPath);
   return { source: toSource(updated), applied };
+}
+
+export async function setSourceClientProfile(
+  db: Db,
+  id: number,
+  clientProfile: SourceClientProfile,
+  refreshNow: (sourceId: number) => Promise<{ source: Source; applied: boolean }> = (sourceId) =>
+    refreshSource(db, sourceId),
+): Promise<{ source: Source; applied: boolean }> {
+  const row = db.select().from(sources).where(eq(sources.id, id)).get();
+  if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Источник не найден" });
+  if (row.kind !== "sub" || !row.subUrl) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Профиль клиента доступен только для HTTP-подписок",
+    });
+  }
+  if (row.clientProfile === clientProfile) {
+    return { source: toSource(row), applied: true };
+  }
+  const previous = row.clientProfile;
+  db.update(sources).set({ clientProfile }).where(eq(sources.id, id)).run();
+  try {
+    return await refreshNow(id);
+  } catch (error) {
+    // Only restore previous profile if DB proxies were not yet replaced. A
+    // config-write failure happens after the new-profile proxies are saved.
+    if (!(error instanceof SourceRefreshStageError && error.stage === "config-write")) {
+      db.update(sources).set({ clientProfile: previous }).where(eq(sources.id, id)).run();
+    }
+    throw error;
+  }
 }
 
 export async function reorderSources(

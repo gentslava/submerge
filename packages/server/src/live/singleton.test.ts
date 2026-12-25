@@ -7,11 +7,14 @@ vi.mock("../log.js", () => ({
 }));
 vi.mock("../clients/mihomo.js", () => ({
   getDelay: vi.fn(async () => ({ delay: 42 })),
+  getGroupDelay: vi.fn(async () => ({ A: 42 })),
   getConnections: vi.fn(async () => []),
+  getConnectionsSnapshot: vi.fn(async () => ({ connections: [], totals: { up: 0, down: 0 } })),
   getProxies: vi.fn(async () => ({
     proxies: { PROXY: { name: "PROXY", type: "Selector", all: ["A"], history: [] } },
   })),
   getTotals: vi.fn(),
+  MihomoDelayError: class MihomoDelayError extends Error {},
   openLogStream: vi.fn(async function* () {}),
   prepareForcedRouteProof: vi.fn(),
   streamTraffic: vi.fn(),
@@ -20,6 +23,7 @@ vi.mock("../modules/channels/instance.js", () => ({
   registry: { runOnce: vi.fn(async () => {}) },
 }));
 vi.mock("../modules/channels/service.js", () => ({
+  listChannels: vi.fn(() => []),
   policyProbe: vi.fn(() => ({ url: "https://probe/check", intervalSec: 30 })),
   readDefaultPolicy: vi.fn(() => ({})),
 }));
@@ -90,7 +94,10 @@ describe("live singleton wiring", () => {
       order.push("prober");
     });
     await liveHub.pollOnce();
-    expect(registryRunOnce).toHaveBeenCalledWith({ backgroundProbes: true });
+    expect(registryRunOnce).toHaveBeenCalledWith({
+      backgroundProbes: true,
+      proxies: expect.objectContaining({ proxies: expect.any(Object) }),
+    });
     expect(order).toEqual(["controller", "prober"]);
     expect(tick).toHaveBeenCalledTimes(1);
   });

@@ -60,13 +60,28 @@ export function NodesScreen() {
   const delay = useMutation(trpc.nodes.delay.mutationOptions());
 
   // Optimistically write a node's measured delay into the cached view so the value
-  // appears the instant its ping returns (the SSE poll later reconciles).
+  // appears the instant its ping returns (the SSE poll later reconciles). Clear
+  // stale lastError on success, and refetch on failure so the freshly classified
+  // error (ошибка vs timeout) displays right away.
   const patchDelay = (name: string, value: number | null) => {
     qc.setQueryData(trpc.nodes.list.queryKey(), (old) =>
       old
-        ? { ...old, all: old.all.map((n) => (n.name === name ? { ...n, delay: value } : n)) }
+        ? {
+            ...old,
+            all: old.all.map((n) => {
+              if (n.name !== name) return n;
+              if (value !== null && value > 0) {
+                const { lastError: _dropped, ...rest } = n;
+                return { ...rest, delay: value };
+              }
+              return { ...n, delay: value };
+            }),
+          }
         : old,
     );
+    if (value !== null && value <= 0) {
+      void qc.invalidateQueries({ queryKey: trpc.nodes.list.queryKey() });
+    }
   };
 
   const markPinging = (name: string, on: boolean) =>

@@ -1,7 +1,8 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { Source, SourceKind, SubscriptionMeta } from "@submerge/shared";
+import type { Source, SourceClientProfile, SourceKind, SubscriptionMeta } from "@submerge/shared";
 import {
+  ArrowLeftRight,
   Calendar,
   GripVertical,
   Inbox,
@@ -19,12 +20,14 @@ import { Switch } from "@/components/ui/switch";
 import { formatBytes } from "@/features/nodes/nodeView";
 import { pluralRu } from "@/lib/plural";
 import { cn } from "@/lib/utils";
+import { detectKindHint } from "./detectKind";
 
 interface SourceRowProps {
   source: Source;
   onToggle(): void;
   onRefresh(): void;
   onRemove(): void;
+  onClientProfileChange?(profile: SourceClientProfile): void;
   busy?: boolean;
 }
 
@@ -149,7 +152,18 @@ interface ShellProps extends SourceRowProps {
 
 // Presentational row shared by the sortable list and the DragOverlay copy.
 export const SourceRowShell = forwardRef<HTMLDivElement, ShellProps>(function SourceRowShell(
-  { source, onToggle, onRefresh, onRemove, busy, handle, style, className, overlay },
+  {
+    source,
+    onToggle,
+    onRefresh,
+    onRemove,
+    onClientProfileChange,
+    busy,
+    handle,
+    style,
+    className,
+    overlay,
+  },
   ref,
 ) {
   const isBusy = busy === true;
@@ -196,6 +210,34 @@ export const SourceRowShell = forwardRef<HTMLDivElement, ShellProps>(function So
                 HWID
               </Badge>
             )}
+            {source.kind === "sub" &&
+              detectKindHint(source.value) === "sub" &&
+              (() => {
+                const profile: SourceClientProfile = source.clientProfile ?? "clash";
+                const nextProfile: SourceClientProfile = profile === "happ" ? "clash" : "happ";
+                const label = profile === "happ" ? "Happ" : "Clash";
+                const nextLabel = nextProfile === "happ" ? "Happ" : "Clash";
+                return onClientProfileChange && !overlay ? (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onClientProfileChange(nextProfile)}
+                    aria-label={`Профиль клиента: ${label}. Переключить на ${nextLabel}`}
+                    title={`Переключить профиль клиента на ${nextLabel}`}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-fine font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border disabled:pointer-events-none disabled:opacity-50",
+                      profile === "happ"
+                        ? "border-accent-border bg-accent-bg text-accent-text hover:bg-hover"
+                        : "border-border-subtle bg-elevated text-text-secondary hover:bg-hover hover:text-text-primary",
+                    )}
+                  >
+                    <ArrowLeftRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    {label}
+                  </button>
+                ) : (
+                  <Badge variant={profile === "happ" ? "accent" : "mono"}>{label}</Badge>
+                );
+              })()}
           </div>
         </div>
       </div>

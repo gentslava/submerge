@@ -119,15 +119,46 @@ describe("NodeRow", () => {
     expect(screen.queryByRole("button", { name: "Выбрать" })).toBeNull();
   });
 
-  it("expands a collapsed group to show view-only members", () => {
+  it("shows ошибка with diagnostic tooltip when lastError is an immediate handshake error", () => {
+    const item: NodeItem = {
+      name: "NL-1",
+      type: "vless",
+      delay: 0,
+      history: [0],
+      lastError: { kind: "error", status: 503, elapsedMs: 95 },
+    };
+    render(<NodeRow {...base} item={item} />);
+
+    const labels = screen.getAllByText("ошибка");
+    expect(labels).toHaveLength(2);
+    expect(first(labels)).toHaveAttribute("title", "Ошибка подключения · HTTP 503 · 95 ms");
+  });
+
+  it("expands a collapsed group to show view-only members and their transport badges", () => {
     const item: NodeItem = {
       name: "G",
       type: "URLTest",
       delay: 40,
       history: [],
       members: [
-        { name: "G #1", delay: 90, history: [], active: false },
-        { name: "G #2", delay: 40, history: [], active: true },
+        {
+          name: "G #1",
+          delay: 90,
+          history: [],
+          active: false,
+          type: "VLESS",
+          network: "xhttp",
+          security: "tls",
+        },
+        {
+          name: "G #2",
+          delay: 40,
+          history: [],
+          active: true,
+          type: "VLESS",
+          network: "grpc",
+          security: "reality",
+        },
       ],
     };
     render(<NodeRow {...base} item={item} />);
@@ -143,5 +174,7 @@ describe("NodeRow", () => {
     fireEvent.click(first(screen.getAllByRole("button", { name: "Показать серверы G" })));
     expect(screen.getAllByText("G #2 · активен")).toHaveLength(2);
     expect(screen.getAllByText("90 ms")).toHaveLength(2);
+    expect(screen.getAllByText("VLESS · XHTTP · TLS")).toHaveLength(2);
+    expect(screen.getAllByText("VLESS · GRPC · Reality")).toHaveLength(2);
   });
 });

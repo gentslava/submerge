@@ -1,0 +1,1 @@
+ALTER TABLE `sources` ADD `client_profile` text DEFAULT 'clash' NOT NULL;

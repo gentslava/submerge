@@ -7,6 +7,7 @@ import { Controller, useForm } from "react-hook-form";
 import { toast } from "sonner";
 import type { z } from "zod";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { warnIfNotApplied } from "@/lib/apply-toast";
@@ -49,12 +50,13 @@ export function SourceForm() {
 
   const { register, handleSubmit, watch, reset, control, setValue } = useForm<FormValues>({
     resolver: zodResolver(addSourceInput),
-    defaultValues: { value: "", hwid: false },
+    defaultValues: { value: "", hwid: false, clientProfile: "clash" },
   });
 
   const value = watch("value");
   const typed = (value ?? "").trim() !== "";
   const kindHint = detectKindHint(value ?? "");
+  const supportsClientProfile = kindHint === "sub";
 
   // Read a dropped/picked config file into the text field — the parser keys on the
   // content (e.g. [Interface] for a .conf), so ingestion is identical to a paste.
@@ -74,7 +76,12 @@ export function SourceForm() {
 
   function onSubmit(data: FormValues) {
     // After zodResolver transforms, hwid defaults to false if undefined
-    addMutation.mutate({ value: data.value, hwid: kindHint !== "node" && (data.hwid ?? false) });
+    const isNode = kindHint === "node";
+    addMutation.mutate({
+      value: data.value,
+      hwid: !isNode && (data.hwid ?? false),
+      clientProfile: supportsClientProfile ? (data.clientProfile ?? "clash") : "clash",
+    });
   }
 
   return (
@@ -155,25 +162,54 @@ export function SourceForm() {
               Только один прокси-узел. DNS и правила маршрутизации не импортируются.
             </span>
           ) : (
-            <div className="flex items-center gap-3">
-              <Controller
-                name="hwid"
-                control={control}
-                render={({ field }) => (
-                  <Switch
-                    id="hwid-switch"
-                    checked={field.value ?? false}
-                    onCheckedChange={field.onChange}
-                    aria-label="Передавать HWID"
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center gap-3">
+                <Controller
+                  name="hwid"
+                  control={control}
+                  render={({ field }) => (
+                    <Switch
+                      id="hwid-switch"
+                      checked={field.value ?? false}
+                      onCheckedChange={field.onChange}
+                      aria-label="Передавать HWID"
+                    />
+                  )}
+                />
+                <label htmlFor="hwid-switch" className="flex cursor-pointer flex-col gap-[3px]">
+                  <span className="text-sub font-medium text-text-primary">Передавать HWID</span>
+                  <span className="max-w-[320px] text-fine text-text-tertiary">
+                    Привязка к устройству — сервер выдаёт узлы только для текущего HWID
+                  </span>
+                </label>
+              </div>
+
+              {supportsClientProfile && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <Controller
+                    name="clientProfile"
+                    control={control}
+                    render={({ field }) => (
+                      <Segmented
+                        aria-label="Профиль клиента"
+                        disabled={addMutation.isPending}
+                        value={field.value ?? "clash"}
+                        onChange={field.onChange}
+                        options={[
+                          { value: "clash", label: "Clash" },
+                          { value: "happ", label: "Happ" },
+                        ]}
+                      />
+                    )}
                   />
-                )}
-              />
-              <label htmlFor="hwid-switch" className="flex cursor-pointer flex-col gap-[3px]">
-                <span className="text-sub font-medium text-text-primary">Передавать HWID</span>
-                <span className="max-w-[320px] text-fine text-text-tertiary">
-                  Привязка к устройству — сервер выдаёт узлы только для текущего HWID
-                </span>
-              </label>
+                  <div className="flex flex-col gap-[3px]">
+                    <span className="text-sub font-medium text-text-primary">Профиль клиента</span>
+                    <span className="max-w-[320px] text-fine text-text-tertiary">
+                      Happ запрашивает полный Xray-конфиг (LTE, ИИ, балансировщики)
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

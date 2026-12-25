@@ -85,6 +85,25 @@ describe("happDecoder client", () => {
     await expect(healthHapp()).rejects.toThrow(/happ-decoder/i);
   });
 
+  it("posts {link,hwid,hwidValue} and parses headers from ok response", async () => {
+    let sentBody: unknown;
+    mockFetch((url, init) => {
+      expect(url).toContain("/decode");
+      sentBody = JSON.parse(String(init?.body));
+      return json({
+        ok: true,
+        url: "https://ex.com/s",
+        body: "proxies:\n  - {}",
+        headers: { "profile-title": "Opengate" },
+      });
+    });
+    const res = await decodeHapp("happ://crypt5/abc", true, "HW-123");
+    expect(res.ok).toBe(true);
+    expect(res.url).toBe("https://ex.com/s");
+    expect(res.headers).toEqual({ "profile-title": "Opengate" });
+    expect(sentBody).toEqual({ link: "happ://crypt5/abc", hwid: true, hwidValue: "HW-123" });
+  });
+
   it("posts {link,hwid} and parses ok response", async () => {
     let sentBody: unknown;
     mockFetch((url, init) => {

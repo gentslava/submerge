@@ -41,10 +41,12 @@ async function score(
   return { ok, latency: ok > 0 ? sum / ok : Number.POSITIVE_INFINITY };
 }
 
+const PICK_BEST_CONCURRENCY = 12;
+
 // Pick the best candidate. `fastest` = one probe each, lowest latency. `lowest-loss`
-// = `samples` probes each, ranked by success count then mean latency. Falls back to
-// the first name if every candidate is unreachable (best-effort — never returns a
-// name outside `names`). Returns null only for an empty list.
+// = `samples` probes each, ranked by success count then mean latency. Probes run
+// with bounded concurrency so large dead fleets fail over in seconds rather than
+// minutes, while tie-breaking deterministically by original `names` order.
 export async function pickBest(
   names: string[],
   url: string,
@@ -54,13 +56,24 @@ export async function pickBest(
 ): Promise<string | null> {
   if (names.length === 0) return null;
   const n = criterion === "lowest-loss" ? samples : 1;
+  const results: Array<{ ok: number; latency: number }> = new Array(names.length);
+  let cursor = 0;
+  const workerCount = Math.min(PICK_BEST_CONCURRENCY, names.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < names.length) {
+        const index = cursor++;
+        results[index] = await score(names[index] as string, url, n, probe);
+      }
+    }),
+  );
   let best: string | null = null;
   let bestOk = -1;
   let bestLatency = Number.POSITIVE_INFINITY;
-  for (const name of names) {
-    const s = await score(name, url, n, probe);
+  for (let i = 0; i < names.length; i++) {
+    const s = results[i] as { ok: number; latency: number };
     if (s.ok > bestOk || (s.ok === bestOk && s.latency < bestLatency)) {
-      best = name;
+      best = names[i] as string;
       bestOk = s.ok;
       bestLatency = s.latency;
     }
@@ -115,6 +128,7 @@ export function toGroupView(
         type: info.type,
         delay: lastDelay(aDelays),
         history: aDelays.map((e) => e.delay),
+        ...(aDelays.length > 0 ? { historyTimestamps: aDelays.map((e) => e.time) } : {}),
       };
     }
     const h = delaysOf(info);
@@ -123,6 +137,7 @@ export function toGroupView(
       type: info?.type ?? "unknown",
       delay: lastDelay(h),
       history: h.map((e) => e.delay),
+      ...(h.length > 0 ? { historyTimestamps: h.map((e) => e.time) } : {}),
     };
   });
   return { now: g.now ?? null, autoNow: g.now ?? null, all };
@@ -147,6 +162,8 @@ export class ChannelController {
   // "effective latency" score in tickOptimal. Cleared by reset() on a policy change.
   private optimalLatency = new Map<string, number>();
   private optimalSuccess = new Map<string, number>();
+  private optimalLastSampleTs = new Map<string, string>();
+  private optimalActiveNullTicks = 0;
   // Consecutive missed probes of the optimal policy's ACTIVE node, for the liveness
   // failover (flee a node that just went unreachable rather than waiting for its slow
   // EWMA effective latency to climb). Reset to 0 whenever the active node answers.
@@ -177,6 +194,8 @@ export class ChannelController {
     this.optimalLatency.clear();
     this.optimalRetryAfter.clear();
     this.optimalSuccess.clear();
+    this.optimalLastSampleTs.clear();
+    this.optimalActiveNullTicks = 0;
     this.optimalActiveMisses = 0;
     this.optimalSlowTicks = 0;
   }
@@ -200,10 +219,11 @@ export class ChannelController {
     if (criterion === "highest-bandwidth") {
       const scored = names
         .map((n) => ({ n, bw: this.deps.bandwidthOf?.(n) ?? null }))
-        .filter((x): x is { n: string; bw: number } => x.bw != null);
-      if (scored.length > 0) {
-        scored.sort((a, b) => b.bw - a.bw);
-        return (scored[0] as { n: string; bw: number }).n;
+        .filter((x): x is { n: string; bw: number } => x.bw != null)
+        .sort((a, b) => b.bw - a.bw);
+      for (const candidate of scored) {
+        const d = await this.deps.probe(candidate.n, url);
+        if (d != null && d > 0) return candidate.n;
       }
       return pickBest(names, url, "fastest", this.deps.probe);
     }
@@ -284,28 +304,56 @@ export class ChannelController {
     const active = view.autoNow;
     const initial = !active || !candidates.includes(active);
     // Between scoring ticks, only a measured timeout warrants abandoning a
-    // valid selection. A reload can temporarily erase the entire history.
+    // valid selection. On `due` ticks, always update EWMA and allow recovery
+    // if an active node stays permanently unmeasured (`delay == null`, e.g.
+    // after a failed probe wrote nothing to mihomo's history).
     const current = view.all.find((n) => n.name === active);
     const timeout = current?.history.at(-1) === 0;
-    if (!initial && !timeout && (!due || current?.delay == null)) return;
+    if (!initial && !timeout && !due) return;
 
     // Sample once per configured interval, regardless of extra liveness checks.
     const alpha = 1 - 2 ** (-1 / OPTIMAL_EWMA_HALF_LIFE_SAMPLES);
+    const itemByName = new Map(view.all.map((n) => [n.name, n]));
     const delayOf = (name: string): number | null => {
-      const item = view.all.find((n) => n.name === name);
+      const item = itemByName.get(name);
       return item?.delay != null && item.delay > 0 ? item.delay : null;
     };
     const ewma = (prev: number | undefined, sample: number): number =>
       prev === undefined ? sample : prev + alpha * (sample - prev);
 
     if (due) {
+      const liveSet = new Set(candidates);
+      for (const name of this.optimalLatency.keys()) {
+        if (!liveSet.has(name)) {
+          this.optimalLatency.delete(name);
+          this.optimalSuccess.delete(name);
+          this.optimalLastSampleTs.delete(name);
+        }
+      }
       for (const name of candidates) {
+        const item = itemByName.get(name);
         const d = delayOf(name);
-        if (d === null && view.all.find((n) => n.name === name)?.history.at(-1) !== 0) continue;
+        if (d === null && item?.history.at(-1) !== 0) continue;
+        const latestTs = item?.historyTimestamps?.at(-1);
+        if (latestTs !== undefined) {
+          if (this.optimalLastSampleTs.get(name) === latestTs) continue;
+          this.optimalLastSampleTs.set(name, latestTs);
+        }
         this.optimalSuccess.set(name, ewma(this.optimalSuccess.get(name), d != null ? 1 : 0));
         // Only successful measurements move the latency EWMA; a miss ages success only.
         if (d != null) this.optimalLatency.set(name, ewma(this.optimalLatency.get(name), d));
       }
+    }
+
+    // If the active node has no recorded delay and did not record a timeout:
+    // on the first due tick after a reload, wait one interval for a probe to land;
+    // after 2 consecutive unmeasured due ticks with a reachable alternative, treat
+    // the active node as down so the channel can never freeze permanently.
+    if (!initial && !timeout && current?.delay == null) {
+      this.optimalActiveNullTicks += 1;
+      if (this.optimalActiveNullTicks < 2) return;
+    } else {
+      this.optimalActiveNullTicks = 0;
     }
 
     // Effective latency = smoothed latency inflated by unreliability. A never-measured
@@ -371,9 +419,14 @@ export class ChannelController {
         `optimal: ${active} down → ${target} (${num(targetEff)} ms eff)`,
         at,
       );
-      if (!due) this.optimalSuccess.set(active, ewma(this.optimalSuccess.get(active), 0));
+      if (!due) {
+        const activeTs = current?.historyTimestamps?.at(-1);
+        if (activeTs !== undefined) this.optimalLastSampleTs.set(active, activeTs);
+        this.optimalSuccess.set(active, ewma(this.optimalSuccess.get(active), 0));
+      }
       this.optimalRetryAfter.set(active, at + policy.intervalSec * 1000);
       this.optimalActiveMisses = 0;
+      this.optimalActiveNullTicks = 0;
       this.optimalSlowTicks = 0;
       return;
     }
@@ -521,6 +574,12 @@ export class ChannelController {
     if (policy.onFailure === "fallback") {
       const d = await this.deps.probe(pin, url);
       if (d == null || d <= 0) {
+        // Already running on a healthy fallback node — keep it without re-probing
+        // the entire fleet every cycle.
+        if (active && active !== pin && candidates.includes(active)) {
+          const activeDelay = await this.deps.probe(active, url);
+          if (activeDelay != null && activeDelay > 0) return;
+        }
         const others = candidates.filter((c) => c !== pin);
         const best = await pickBest(others, url, "fastest", this.deps.probe);
         if (best) {

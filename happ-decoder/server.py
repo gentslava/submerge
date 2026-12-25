@@ -60,10 +60,10 @@ def _read_hwid():
         return os.environ.get("SUBMERGE_HWID", "")
 
 
-def _set_hwid_inject(use_hwid: bool):
+def _set_hwid_inject(use_hwid: bool, hwid_value: str | None = None):
     try:
         if use_hwid:
-            h = _read_hwid()
+            h = (hwid_value or "").strip() or _read_hwid()
             if h:
                 with open("/tmp/inject_hwid", "w") as f:
                     f.write(h)
@@ -84,14 +84,14 @@ def _reset_happ_state():
                 pass
 
 
-def decode(link: str, use_hwid: bool = False):
+def decode(link: str, use_hwid: bool = False, hwid_value: str | None = None):
     _kill_happ()                 # подчищаем процессы от прошлого запроса
     try:
         os.remove(RESULT)
     except FileNotFoundError:
         pass
     _reset_happ_state()
-    _set_hwid_inject(use_hwid)   # включаем/выключаем инжект X-Hwid через mitmproxy
+    _set_hwid_inject(use_hwid, hwid_value)   # включаем/выключаем инжект X-Hwid через mitmproxy
 
     env = dict(os.environ)
     env.update({
@@ -149,12 +149,14 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(n))
             link = data["link"]
             use_hwid = bool(data.get("hwid"))
+            raw_hwid_value = data.get("hwidValue")
+            hwid_value = raw_hwid_value if isinstance(raw_hwid_value, str) else None
         except Exception:
             return self._send(400, {"error": "ожидается тело {\"link\": \"happ://...\"}"})
         if not isinstance(link, str) or not link.startswith("happ://"):
             return self._send(400, {"error": "ссылка должна начинаться с happ://"})
         with _lock:
-            res = decode(link, use_hwid)
+            res = decode(link, use_hwid, hwid_value)
         if not res:
             return self._send(502, {"ok": False, "error": "не удалось декодировать (таймаут / подписка не перехвачена)"})
         self._send(200, {"ok": True, **res})

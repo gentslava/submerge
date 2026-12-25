@@ -237,10 +237,16 @@ export function setChannelLastReason(db: Db, id: string, reason: string, at: num
 }
 
 // The health-check target + cadence for any policy. `manual` has no probe of its
-// own, so it uses the built-in defaults.
+// own: use a 30s cadence when `onFailure === "fallback"` so pin outages trigger
+// failover promptly instead of waiting 5 minutes, else the built-in default.
+const MANUAL_FALLBACK_INTERVAL_SEC = 30;
 export function policyProbe(policy: ChannelPolicy): { url: string; intervalSec: number } {
   if (policy.kind === "manual") {
-    return { url: DEFAULT_AUTO_TEST_URL, intervalSec: DEFAULT_AUTO_TEST_INTERVAL };
+    return {
+      url: DEFAULT_AUTO_TEST_URL,
+      intervalSec:
+        policy.onFailure === "fallback" ? MANUAL_FALLBACK_INTERVAL_SEC : DEFAULT_AUTO_TEST_INTERVAL,
+    };
   }
   return { url: policy.testUrl, intervalSec: policy.intervalSec };
 }

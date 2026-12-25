@@ -1,4 +1,9 @@
-import type { Proxy as ProxyConfig, SourceKind, SubscriptionMeta } from "@submerge/shared";
+import type {
+  Proxy as ProxyConfig,
+  SourceClientProfile,
+  SourceKind,
+  SubscriptionMeta,
+} from "@submerge/shared";
 import { decodeHapp } from "../../clients/happDecoder.js";
 import { detectKind, extractSubUrl, parseProxiesFromText, parseSingleLink } from "./parse.js";
 import { parseSingleNodeConfig } from "./single-node.js";
@@ -51,9 +56,19 @@ function toMeta(info: SubInfo): SubscriptionMeta | null {
   return { used, total, expire, updateHours };
 }
 
+interface HeaderLookup {
+  get(name: string): string | null;
+}
+
+function recordHeaders(headers: Record<string, string>): HeaderLookup {
+  const map = new Map<string, string>();
+  for (const [k, v] of Object.entries(headers)) map.set(k.toLowerCase(), v);
+  return { get: (name) => map.get(name.toLowerCase()) ?? null };
+}
+
 // Human title from `profile-title` ("base64:…" or raw), else the content-disposition
 // filename (with the .yaml/.txt/.json extension stripped).
-function parseTitle(headers: Headers): string | null {
+function parseTitle(headers: HeaderLookup): string | null {
   const raw = headers.get("profile-title")?.trim();
   if (raw) {
     const b64 = /^base64:(.*)$/i.exec(raw);
@@ -86,7 +101,7 @@ function parseTitle(headers: Headers): string | null {
 }
 
 // Parse subscription metadata from the provider's response headers (Clash/sub standard).
-export function parseSubInfo(headers: Headers): SubInfo {
+export function parseSubInfo(headers: HeaderLookup): SubInfo {
   const info: SubInfo = { ...EMPTY_INFO, title: parseTitle(headers) };
 
   // subscription-userinfo: "upload=N; download=N; total=N; expire=N"
@@ -113,6 +128,11 @@ export function parseSubInfo(headers: Headers): SubInfo {
 
 const FETCH_TIMEOUT_MS = 30_000; // subscription fetch
 
+const CLIENT_USER_AGENT: Record<SourceClientProfile, string> = {
+  clash: "clash.meta",
+  happ: "Happ/3.0.0",
+};
+
 // Fetch an https subscription, parse its body into proxies, and read its metadata headers.
 // X-Hwid is sent only when useHwid is set (ADR-0002): device-bound providers need it, but
 // sending it elsewhere can burn device-slot limits.
@@ -120,11 +140,14 @@ export async function fetchSubscription(
   url: string,
   useHwid = false,
   hwid = "",
+  clientProfile: SourceClientProfile = "clash",
 ): Promise<{ proxies: ProxyConfig[]; info: SubInfo; skipped: string[] }> {
-  const headers: Record<string, string> = { "User-Agent": "clash.meta" };
+  const headers: Record<string, string> = { "User-Agent": CLIENT_USER_AGENT[clientProfile] };
   if (useHwid && hwid) {
     headers["X-Hwid"] = hwid;
     headers["X-Device-Os"] = "Android";
+    headers["X-Ver-Os"] = "14";
+    headers["X-Device-Model"] = "Android";
   }
   const res = await fetch(url.trim(), { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`subscription returned HTTP ${res.status}`);
@@ -135,12 +158,24 @@ export async function fetchSubscription(
   return { proxies, info, skipped };
 }
 
-// happ:// → happ-decoder → sub-url/body → proxies. Proxies prefer the decoder's inline
-// body (reliable); the metadata only comes with the sub-url fetch's headers (best-effort).
+function hasSubInfo(info: SubInfo): boolean {
+  return (
+    info.title !== null ||
+    info.used !== null ||
+    info.total !== null ||
+    info.expire !== null ||
+    info.updateHours !== null
+  );
+}
+
+// happ:// → happ-decoder → sub-url/body/headers → proxies. Prefer the decoder's
+// inline body & captured response headers; fall back to fetching decoded.url only
+// when proxies or headers are missing.
 export async function ingestHapp(
   link: string,
   useHwid = false,
   hwid = "",
+  clientProfile: SourceClientProfile = "clash",
 ): Promise<{
   via: string;
   proxies: ProxyConfig[];
@@ -148,23 +183,23 @@ export async function ingestHapp(
   skipped: string[];
   subUrl: string | null;
 }> {
-  const decoded = await decodeHapp(link, useHwid);
+  const decoded = await decodeHapp(link, useHwid, hwid);
   const parsed = decoded.body
     ? parseProxiesFromText(decoded.body)
     : { proxies: [] as ProxyConfig[], skipped: [] as string[] };
   let proxies = parsed.proxies;
   let skipped = parsed.skipped;
-  let info = EMPTY_INFO;
-  if (decoded.url) {
+  let info = decoded.headers ? parseSubInfo(recordHeaders(decoded.headers)) : EMPTY_INFO;
+  if (decoded.url && (!proxies.length || !hasSubInfo(info))) {
     try {
-      const fetched = await fetchSubscription(decoded.url, useHwid, hwid);
+      const fetched = await fetchSubscription(decoded.url, useHwid, hwid, clientProfile);
       if (!proxies.length) {
         proxies = fetched.proxies;
         skipped = fetched.skipped; // proxies came from the fetch → report its skipped list
       }
-      info = fetched.info;
+      if (!hasSubInfo(info)) info = fetched.info;
     } catch {
-      /* fetch failed — keep the body's proxies (if any); no metadata */
+      /* fetch failed — keep the body's proxies (if any); keep captured metadata */
     }
   }
   if (!proxies.length) {
@@ -189,6 +224,7 @@ export async function ingestSource(
   value: string,
   useHwid = false,
   hwid = "",
+  clientProfile: SourceClientProfile = "clash",
 ): Promise<IngestResult> {
   const kind = detectKind(value);
   if (kind === "node") {
@@ -208,7 +244,7 @@ export async function ingestSource(
   if (kind === "sub") {
     const url = extractSubUrl(value);
     if (url) {
-      const { proxies, info, skipped } = await fetchSubscription(url, useHwid, hwid);
+      const { proxies, info, skipped } = await fetchSubscription(url, useHwid, hwid, clientProfile);
       return { kind, label: info.title || url, proxies, meta: toMeta(info), skipped, subUrl: url };
     }
     const { proxies, skipped } = parseProxiesFromText(value);
@@ -216,7 +252,12 @@ export async function ingestSource(
     return { kind, label: "inline subscription", proxies, meta: null, skipped, subUrl: null };
   }
   // happ
-  const { via, proxies, info, skipped, subUrl } = await ingestHapp(value, useHwid, hwid);
+  const { via, proxies, info, skipped, subUrl } = await ingestHapp(
+    value,
+    useHwid,
+    hwid,
+    clientProfile,
+  );
   return {
     kind,
     label: info.title || `happ → ${via}`,

@@ -5,6 +5,7 @@ quick map. Update both when a spec ships.
 
 | Spec | Status |
 |---|---|
+| [2026-12-25 VPN stack hardening (Phases 1–3)](2026-12-25-vpn-stack-hardening-design.md) | implemented |
 | [2026-11-01 engine network activation](2026-11-01-network-activation-design.md) | implemented and verified locally; not merged or deployed |
 | [2026-10-30 default route selection](2026-10-30-default-route-design.md) | implemented and verified locally; not merged or deployed |
 | [2026-10-30 manual Mihomo credentials](2026-10-30-manual-mihomo-secret.md) | implemented and verified locally; not merged or deployed |

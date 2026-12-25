@@ -6,7 +6,7 @@ import {
   DEFAULT_AUTO_TOLERANCE,
   type Proxy as ProxyConfig,
 } from "@submerge/shared";
-import { sameProxy } from "../../lib/proxy-identity.js";
+import { proxyFingerprint } from "../../lib/proxy-identity.js";
 
 export type TopLevelEntry =
   { kind: "single"; proxy: ProxyConfig } | { kind: "group"; base: string; members: ProxyConfig[] };
@@ -17,18 +17,20 @@ export type TopLevelEntry =
 // each name's first appearance.
 export function groupProxies(proxies: ProxyConfig[]): TopLevelEntry[] {
   const order: string[] = [];
-  const byName = new Map<string, ProxyConfig[]>();
+  const byName = new Map<string, { members: ProxyConfig[]; seen: Set<string> }>();
   for (const p of proxies) {
+    const fp = proxyFingerprint(p);
     const bucket = byName.get(p.name);
     if (!bucket) {
-      byName.set(p.name, [p]);
+      byName.set(p.name, { members: [p], seen: new Set([fp]) });
       order.push(p.name);
-    } else if (!bucket.some((q) => sameProxy(q, p))) {
-      bucket.push(p);
+    } else if (!bucket.seen.has(fp)) {
+      bucket.seen.add(fp);
+      bucket.members.push(p);
     }
   }
   return order.map((name) => {
-    const members = byName.get(name) as ProxyConfig[];
+    const { members } = byName.get(name) as { members: ProxyConfig[]; seen: Set<string> };
     return members.length > 1
       ? { kind: "group" as const, base: name, members }
       : { kind: "single" as const, proxy: members[0] as ProxyConfig };
@@ -81,8 +83,9 @@ export function urlTestTuning(policy: ChannelPolicy): UrlTestTuning {
   const url = "testUrl" in policy ? policy.testUrl : DEFAULT_AUTO_TEST_URL;
   const interval = "intervalSec" in policy ? policy.intervalSec : DEFAULT_AUTO_TEST_INTERVAL;
   const tolerance = "toleranceMs" in policy ? policy.toleranceMs : DEFAULT_AUTO_TOLERANCE;
-  // Only `speed` exposes the lazy knob; every other policy re-tests each interval
-  // (lazy = false) so members stay freshly measured for ranking + the charts.
-  const lazy = policy.kind === "speed" ? !policy.reevaluateWhileHealthy : false;
+  // `speed` exposes the lazy knob; `manual` subgroups stay lazy so unpinned
+  // multi-outbound groups don't fire background probe storms; `optimal` / `sticky`
+  // keep `lazy = false` so active-channel ranking stays freshly measured.
+  const lazy = policy.kind === "speed" ? !policy.reevaluateWhileHealthy : policy.kind === "manual";
   return { url, interval, tolerance, lazy };
 }

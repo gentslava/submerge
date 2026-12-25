@@ -4,13 +4,15 @@ import { prober } from "../../live/singleton.js";
 import { protectedProcedure, router } from "../../trpc/trpc.js";
 import { policyProbe, readDefaultPolicy } from "../channels/service.js";
 import { listNodeBandwidth } from "./bandwidth.js";
+import { groupProxies } from "./config.js";
 import {
   applyConfig,
   checkHealth,
+  collectProxies,
   listNodes,
   selectNode,
   setExcluded,
-  testDelay,
+  testDelayWithDiagnostics,
 } from "./service.js";
 import { speedTestNode } from "./speedtest.js";
 
@@ -21,9 +23,20 @@ export const nodesRouter = router({
   list: protectedProcedure.query(async () => prober.fillLastKnown(await listNodes(db))),
   // Is the panel reaching mihomo right now? Polled by Settings + the "Проверить" button.
   health: protectedProcedure.query(async () => ({ connected: await checkHealth() })),
-  delay: protectedProcedure
-    .input(delayInput)
-    .mutation(({ input }) => testDelay(input.name, policyProbe(readDefaultPolicy(db)).url)),
+  delay: protectedProcedure.input(delayInput).mutation(async ({ input }) => {
+    const isGroup =
+      prober.isCollapsedGroup(input.name) ||
+      groupProxies(collectProxies(db)).some(
+        (entry) => entry.kind === "group" && entry.base === input.name,
+      );
+    const outcome = await testDelayWithDiagnostics(
+      input.name,
+      policyProbe(readDefaultPolicy(db)).url,
+      isGroup,
+    );
+    prober.recordManualProbe(input.name, outcome);
+    return outcome.delay;
+  }),
   select: protectedProcedure
     .input(selectNodeInput)
     .mutation(({ input }) => selectNode(db, input.group, input.name)),

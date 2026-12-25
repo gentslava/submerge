@@ -74,8 +74,8 @@ describe("toGroupView", () => {
       now: "A",
       autoNow: "A",
       all: [
-        { name: "A", type: "vless", delay: 120, history: [120] },
-        { name: "B", type: "vless", delay: null, history: [0] },
+        { name: "A", type: "vless", delay: 120, history: [120], historyTimestamps: ["t1"] },
+        { name: "B", type: "vless", delay: null, history: [0], historyTimestamps: ["t1"] },
       ],
     });
   });
@@ -100,8 +100,8 @@ describe("toGroupView", () => {
       now: "A",
       autoNow: "A",
       all: [
-        { name: "A", type: "vless", delay: 120, history: [120] },
-        { name: "B", type: "vless", delay: 55, history: [55] },
+        { name: "A", type: "vless", delay: 120, history: [120], historyTimestamps: ["t"] },
+        { name: "B", type: "vless", delay: 55, history: [55], historyTimestamps: ["t"] },
       ],
     });
   });
@@ -718,5 +718,47 @@ describe("ChannelController reset", () => {
     expect(before.length).toBeGreaterThan(0);
     h.ctrl.reset();
     expect(h.ctrl.recent()).toEqual(before);
+  });
+});
+
+describe("ChannelController Phase 2 hardening", () => {
+  it("optimal recovers after 2 consecutive unmeasured due ticks instead of freezing on delay=null", async () => {
+    const h = harness({ kind: "optimal", testUrl: "https://x/204", intervalSec: 10 });
+    const unmeasuredA = {
+      now: "A",
+      autoNow: "A",
+      all: [
+        { name: "A", type: "vless", delay: null, history: [] },
+        { name: "B", type: "vless", delay: 80, history: [80], historyTimestamps: ["t1"] },
+      ],
+    };
+    h.setClock(10_000);
+    await h.ctrl.tick(unmeasuredA);
+    expect(h.selected).toEqual([]); // first due tick waits for a fresh probe after reload
+
+    h.setClock(20_000);
+    await h.ctrl.tick(unmeasuredA);
+    expect(h.selected.at(-1)).toBe("B");
+  });
+
+  it("highest-bandwidth skips unreachable cached nodes and picks the fastest reachable cached node", async () => {
+    const h = harness(stickyPolicy({ initialCriterion: "highest-bandwidth" }), {
+      bandwidthOf: (n) => (n === "A" ? 500 : n === "B" ? 200 : null),
+    });
+    h.setProbe((n) => (n === "A" ? null : 40));
+    await h.ctrl.tick(view(["AUTO", "A", "B"], null));
+    expect(h.selected.at(-1)).toBe("B");
+  });
+
+  it("manual fallback keeps a healthy fallback active without re-probing all other nodes", async () => {
+    const probed: string[] = [];
+    const h = harness({ kind: "manual", pinnedNode: "A", onFailure: "fallback" });
+    h.setProbe((n) => {
+      probed.push(n);
+      return n === "A" ? null : 30;
+    });
+    await h.ctrl.tick(view(["AUTO", "A", "B", "C", "D"], "B"));
+    expect(probed).toEqual(["A", "B"]);
+    expect(h.selected).toEqual([]);
   });
 });

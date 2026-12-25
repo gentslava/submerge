@@ -53,6 +53,7 @@ const preDomainMigrationsFolder = () => migrationsThrough(8, "pre-domain");
 const preDomainEvidenceMigrationsFolder = () => migrationsThrough(9, "pre-domain-evidence");
 const preDomainReviewMigrationsFolder = () => migrationsThrough(10, "pre-domain-review");
 const preDomainApplyMigrationsFolder = () => migrationsThrough(11, "pre-domain-apply");
+const preClientProfileMigrationsFolder = () => migrationsThrough(14, "pre-client-profile");
 
 describe("db", () => {
   it("creates and reads a source in an in-memory DB", () => {
@@ -148,10 +149,9 @@ describe("db", () => {
   it("adds domain observation tables without changing existing application rows", () => {
     const testDb = createDb(":memory:");
     migrate(testDb, { migrationsFolder: preDomainMigrationsFolder() });
-    testDb
-      .insert(sources)
-      .values({ kind: "sub", value: "https://provider.example/sub", label: "Existing" })
-      .run();
+    testDb.$client
+      .prepare("INSERT INTO sources (kind, value, label, proxies) VALUES (?, ?, ?, ?)")
+      .run("sub", "https://provider.example/sub", "Existing", "[]");
     testDb.insert(settings).values({ key: "existing", value: "preserved" }).run();
 
     migrate(testDb, { migrationsFolder });
@@ -173,10 +173,9 @@ describe("db", () => {
   it("adds domain evidence tables without changing existing observations or application rows", () => {
     const testDb = createDb(":memory:");
     migrate(testDb, { migrationsFolder: preDomainEvidenceMigrationsFolder() });
-    testDb
-      .insert(sources)
-      .values({ kind: "sub", value: "https://provider.example/sub", label: "Existing" })
-      .run();
+    testDb.$client
+      .prepare("INSERT INTO sources (kind, value, label, proxies) VALUES (?, ?, ?, ?)")
+      .run("sub", "https://provider.example/sub", "Existing", "[]");
     testDb.insert(settings).values({ key: "existing", value: "preserved" }).run();
     testDb
       .insert(domainObservations)
@@ -292,10 +291,9 @@ describe("db", () => {
   it("adds the domain apply journal without changing existing candidates or application rows", () => {
     const testDb = createDb(":memory:");
     migrate(testDb, { migrationsFolder: preDomainApplyMigrationsFolder() });
-    testDb
-      .insert(sources)
-      .values({ kind: "sub", value: "https://provider.example/sub", label: "Existing" })
-      .run();
+    testDb.$client
+      .prepare("INSERT INTO sources (kind, value, label, proxies) VALUES (?, ?, ?, ?)")
+      .run("sub", "https://provider.example/sub", "Existing", "[]");
     testDb.insert(settings).values({ key: "existing", value: "preserved" }).run();
     testDb
       .insert(domainCandidates)
@@ -619,5 +617,24 @@ describe("db", () => {
     expect(
       testDb.$client.prepare("SELECT channel_id FROM channel_pool WHERE channel_id = 'ch-a'").all(),
     ).toEqual([]);
+  });
+
+  it("adds client_profile defaulting to clash without altering existing source rows", () => {
+    const testDb = createDb(":memory:");
+    migrate(testDb, { migrationsFolder: preClientProfileMigrationsFolder() });
+    testDb.$client
+      .prepare("INSERT INTO sources (kind, value, label, hwid, proxies) VALUES (?, ?, ?, ?, ?)")
+      .run("sub", "https://provider.example/sub", "Opengate", 1, "[]");
+
+    migrate(testDb, { migrationsFolder });
+
+    expect(testDb.select().from(sources).get()).toMatchObject({
+      kind: "sub",
+      value: "https://provider.example/sub",
+      label: "Opengate",
+      hwid: true,
+      clientProfile: "clash",
+    });
+    expect(testDb.$client.pragma("integrity_check")).toEqual([{ integrity_check: "ok" }]);
   });
 });

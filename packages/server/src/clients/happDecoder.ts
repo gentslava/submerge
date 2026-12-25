@@ -11,6 +11,7 @@ const decodeResponseSchema = z.object({
   ok: z.boolean(),
   url: z.string().optional(),
   body: z.string().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
   error: z.string().optional(),
 });
 export type DecodeResponse = z.infer<typeof decodeResponseSchema>;
@@ -51,13 +52,22 @@ export async function healthHapp(signal?: AbortSignal): Promise<{ ok: true }> {
   return parsed.data;
 }
 
-export async function decodeHapp(link: string, useHwid: boolean): Promise<DecodeResponse> {
+export async function decodeHapp(
+  link: string,
+  useHwid: boolean,
+  hwidValue?: string,
+): Promise<DecodeResponse> {
   let r: Response;
+  const payload: { link: string; hwid: boolean; hwidValue?: string } = {
+    link: link.trim(),
+    hwid: useHwid,
+    ...(useHwid && hwidValue ? { hwidValue } : {}),
+  };
   try {
     r = await fetch(`${env.HAPP_DECODER_URL}/decode`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ link: link.trim(), hwid: useHwid }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (e) {

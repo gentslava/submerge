@@ -145,13 +145,59 @@ describe("buildMultiConfig — url-test subgroup tuning per policy kind", () => 
     expect(sub.lazy).toBe(false);
   });
 
-  it("manual: subgroup gets ALL built-in defaults (no probe fields on the policy)", () => {
+  it("manual: subgroup gets built-in defaults with lazy=true to avoid unpinned probe storms", () => {
     const sub = subOf({ kind: "manual", pinnedNode: "A", onFailure: "hold" });
     expect(sub.type).toBe("url-test");
     expect(sub.url).toBe("https://www.gstatic.com/generate_204");
     expect(sub.interval).toBe(300);
     expect(sub.tolerance).toBe(50);
-    expect(sub.lazy).toBe(false);
+    expect(sub.lazy).toBe(true);
+  });
+
+  it("deduplicates identical collapsed url-test subgroups across channels", () => {
+    const x1 = px("Germany", "de1.com");
+    const x2 = px("Germany", "de2.com");
+    const cfg = parse(
+      buildMultiConfig([
+        channel({ policy: sticky, proxies: [x1, x2] }),
+        channel({
+          id: "media",
+          groupName: "ch-media",
+          isDefault: false,
+          policy: sticky,
+          domains: ["media.example"],
+          proxies: [x1, x2],
+        }),
+      ]),
+    );
+    const groups = cfg["proxy-groups"] as Array<{ name: string; proxies: string[] }>;
+    const germanyGroups = groups.filter((g) => g.name.includes("Germany"));
+    expect(germanyGroups).toHaveLength(1);
+    expect(germanyGroups[0]?.name).toBe("Germany");
+    const media = groups.find((g) => g.name === "ch-media");
+    expect(media?.proxies).toEqual(["Germany"]);
+  });
+
+  it("does not overwrite Default subgroup member names when another channel uses different tuning", () => {
+    const x1 = px("DE", "de1.com");
+    const x2 = px("DE", "de2.com");
+    const cfg = parse(
+      buildMultiConfig([
+        channel({ policy: sticky, proxies: [x1, x2] }),
+        channel({
+          id: "work",
+          groupName: "ch-work",
+          isDefault: false,
+          policy: { ...sticky, intervalSec: 15 },
+          domains: ["work.example"],
+          proxies: [x1, x2],
+        }),
+      ]),
+    );
+    expect((cfg.proxies as Array<{ name: string }>).map((p) => p.name)).toEqual(["DE #1", "DE #2"]);
+    const groups = cfg["proxy-groups"] as Array<{ name: string; proxies: string[] }>;
+    expect(groups.find((g) => g.name === "DE")?.proxies).toEqual(["DE #1", "DE #2"]);
+    expect(groups.find((g) => g.name === "ch-work::DE")?.proxies).toEqual(["DE #1", "DE #2"]);
   });
 });
 
@@ -238,7 +284,7 @@ describe("buildMultiConfig — multiple channels", () => {
     expect(proxy.proxies).toEqual(["AUTO", "A", "B", "DIRECT"]);
     expect(proxy.proxies).not.toContain("ch-media");
 
-    expect(cfg.rules).toEqual([PROBE_RULE, "DOMAIN-SUFFIX,youtube.com,ch-media", "MATCH,AUTO"]);
+    expect(cfg.rules).toEqual([PROBE_RULE, "DOMAIN-SUFFIX,youtube.com,ch-media", "MATCH,PROXY"]);
     // The routing group itself must still exist — only its listing inside
     // PROXY is removed, not the group or the rule that targets it.
     expect(media).toBeDefined();
@@ -339,7 +385,7 @@ describe("buildMultiConfig — multiple channels", () => {
       PROBE_RULE,
       "DOMAIN-KEYWORD,doubleclick,ch-ads",
       "DOMAIN-KEYWORD,adservice,ch-ads",
-      "MATCH,AUTO",
+      "MATCH,PROXY",
     ]);
   });
 
@@ -372,7 +418,7 @@ describe("buildMultiConfig — multiple channels", () => {
       proxy: "DIRECT",
     });
     expect(providers[name]?.path).toBe(`./providers/${name}.yaml`);
-    expect(cfg.rules).toEqual([PROBE_RULE, `RULE-SET,${name},ch-ads`, "MATCH,AUTO"]);
+    expect(cfg.rules).toEqual([PROBE_RULE, `RULE-SET,${name},ch-ads`, "MATCH,PROXY"]);
   });
 
   it("dedupes an identical provider across channels into one def with two RULE-SET rules", () => {
@@ -408,7 +454,7 @@ describe("buildMultiConfig — multiple channels", () => {
       PROBE_RULE,
       `RULE-SET,${name},ch-c1`,
       `RULE-SET,${name},ch-c2`,
-      "MATCH,AUTO",
+      "MATCH,PROXY",
     ]);
   });
 
@@ -436,7 +482,7 @@ describe("buildMultiConfig — multiple channels", () => {
       PROBE_RULE,
       "GEOSITE,youtube,ch-geo",
       "GEOIP,RU,ch-geo,no-resolve",
-      "MATCH,AUTO",
+      "MATCH,PROXY",
     ]);
     expect(cfg["geodata-mode"]).toBe(true);
     expect(cfg["geox-url"].geosite).toContain("geosite.dat");
@@ -474,7 +520,7 @@ describe("buildMultiConfig — multiple channels", () => {
       "IP-CIDR6,2001:db8::/32,ch-local",
       "DOMAIN-SUFFIX,later.example,ch-later",
       "IP-CIDR,192.168.0.0/16,ch-later",
-      "MATCH,AUTO",
+      "MATCH,PROXY",
     ]);
     expect(
       cfg.rules.every(
@@ -637,7 +683,7 @@ describe("buildMultiConfig — managed local domain rules", () => {
       PROBE_RULE,
       "RULE-SET,submerge-custom,ch-media",
       "DOMAIN-SUFFIX,existing.example,ch-media",
-      "MATCH,AUTO",
+      "MATCH,PROXY",
     ]);
   });
 
@@ -673,7 +719,7 @@ describe("buildMultiConfig — managed local domain rules", () => {
       PROBE_RULE,
       "RULE-SET,submerge-custom,ch-media",
       `RULE-SET,${externalProviderName},ch-media`,
-      "MATCH,AUTO",
+      "MATCH,PROXY",
     ]);
   });
 
@@ -811,7 +857,7 @@ describe("buildMultiConfig — native Direct channel", () => {
       PROBE_RULE,
       "DOMAIN-SUFFIX,later.example,ch-later",
       "DOMAIN-SUFFIX,first.example,DIRECT",
-      "MATCH,AUTO",
+      "MATCH,PROXY",
     ]);
 
     const directOnly = parse(
@@ -966,11 +1012,85 @@ describe("buildMultiConfig — REALITY defaults", () => {
     expect(gatewayCfg.proxies[0]).toMatchObject({
       name: "RealityDefault",
       "interface-name": "eth0",
+      "client-fingerprint": "chrome",
       "reality-opts": {
         "public-key": "pk-a",
         "short-id": "aa",
         "support-x25519mlkem768": true,
       },
     });
+  });
+
+  it("emits mihomo best-practice engine defaults, sniffer, expected-status, and per-proxy client-fingerprint", () => {
+    const tlsNoFp: ProxyConfig = { ...px("TlsDefault", "2.2.2.1"), tls: true };
+    const tlsRandomized: ProxyConfig = {
+      ...px("TlsRand", "2.2.2.2"),
+      tls: true,
+      "client-fingerprint": "randomized",
+    };
+    const tlsQq: ProxyConfig = {
+      ...px("TlsQq", "2.2.2.3"),
+      tls: true,
+      "client-fingerprint": "qq",
+    };
+    const trojanNoTlsFlag: ProxyConfig = {
+      name: "TrojanImplicit",
+      type: "trojan",
+      server: "2.2.2.4",
+      port: 443,
+      password: "pw",
+    };
+    const plainSs: ProxyConfig = {
+      name: "PlainSs",
+      type: "ss",
+      server: "2.2.2.5",
+      port: 8388,
+      cipher: "aes-128-gcm",
+      password: "pw",
+    };
+
+    const cfg = parse(
+      buildMultiConfig([
+        channel({
+          proxies: [tlsNoFp, tlsRandomized, tlsQq, trojanNoTlsFlag, plainSs],
+          policy: {
+            kind: "speed",
+            testUrl: "https://www.gstatic.com/generate_204",
+            intervalSec: 120,
+            toleranceMs: 50,
+            reevaluateWhileHealthy: true,
+          },
+        }),
+      ]),
+    );
+
+    expect(cfg["unified-delay"]).toBe(true);
+    expect(cfg["tcp-concurrent"]).toBe(true);
+    expect(cfg["find-process-mode"]).toBe("off");
+    expect(cfg["keep-alive-idle"]).toBe(15);
+    expect(cfg["keep-alive-interval"]).toBe(15);
+    expect(cfg["geodata-loader"]).toBe("memconservative");
+    expect(cfg["global-client-fingerprint"]).toBeUndefined();
+    expect(cfg.profile).toEqual({ "store-selected": true });
+    expect(cfg.sniffer).toMatchObject({
+      enable: true,
+      "force-dns-mapping": true,
+      "parse-pure-ip": true,
+      "override-destination": true,
+    });
+
+    const auto = (cfg["proxy-groups"] as Array<Record<string, unknown>>).find(
+      (g) => g.name === "AUTO",
+    );
+    expect(auto?.["expected-status"]).toBe("204");
+
+    const byName = new Map(
+      (cfg.proxies as Array<Record<string, unknown>>).map((proxy) => [String(proxy.name), proxy]),
+    );
+    expect(byName.get("TlsDefault")?.["client-fingerprint"]).toBe("chrome");
+    expect(byName.get("TlsRand")?.["client-fingerprint"]).toBe("random");
+    expect(byName.get("TlsQq")?.["client-fingerprint"]).toBe("qq");
+    expect(byName.get("TrojanImplicit")?.["client-fingerprint"]).toBe("chrome");
+    expect(byName.get("PlainSs")?.["client-fingerprint"]).toBeUndefined();
   });
 });

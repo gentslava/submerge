@@ -182,9 +182,13 @@ export class SourceRefreshCoordinator {
     this.onFailure = deps.onFailure;
   }
 
-  refresh(sourceId: number, trigger: SourceRefreshTrigger): Promise<SourceRefreshResult> {
+  refresh(
+    sourceId: number,
+    trigger: SourceRefreshTrigger,
+    options?: { forceNew?: boolean },
+  ): Promise<SourceRefreshResult> {
     const existing = this.inFlight.get(sourceId);
-    if (existing) {
+    if (existing && !options?.forceNew) {
       existing.request.trigger = strongerRefreshTrigger(existing.request.trigger, trigger);
       return existing.promise;
     }

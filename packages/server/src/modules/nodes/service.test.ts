@@ -36,6 +36,7 @@ import {
   listNodes,
   mergeDbInventory,
   type ProxyMeta,
+  proxyMeta,
   registerConfigApplyCoordinator,
   registerConfigApplyOwner,
   selectNode,
@@ -77,11 +78,36 @@ describe("mergeDbInventory", () => {
     expect(out.all[0]?.delay).toBe(120);
   });
 
-  it("collapses same-name DB proxies into an idle group with its members", () => {
-    const out = mergeDbInventory(emptyView, [px("NL", "a.com"), px("NL", "b.com")], new Map());
+  it("collapses same-name DB proxies into an idle group with unique member names and metadata", () => {
+    const out = mergeDbInventory(
+      emptyView,
+      [
+        px("NL", "a.com", { tls: true, network: "grpc" }),
+        px("NL", "b.com", { tls: true, "reality-opts": { "public-key": "pk" } }),
+      ],
+      new Map(),
+    );
     expect(out.all).toHaveLength(1);
     expect(out.all[0]?.delay).toBeNull();
-    expect(out.all[0]?.members?.map((m) => m.name)).toEqual(["NL", "NL"]);
+    expect(out.all[0]?.members).toEqual([
+      {
+        name: "NL #1",
+        delay: null,
+        history: [],
+        active: false,
+        type: "vless",
+        network: "grpc",
+        security: "tls",
+      },
+      {
+        name: "NL #2",
+        delay: null,
+        history: [],
+        active: false,
+        type: "vless",
+        security: "reality",
+      },
+    ]);
   });
 
   it("applies transport/security meta to an appended single", () => {
@@ -848,7 +874,7 @@ describe("applyConfig", () => {
     groupNames = cfg["proxy-groups"].map((g) => g.name);
     expect(groupNames).toContain(`ch-${ch.id}`);
     expect(cfg.rules).toContain(`DOMAIN-SUFFIX,youtube.com,ch-${ch.id}`);
-    expect(cfg.rules).toContain("MATCH,AUTO");
+    expect(cfg.rules).toContain("MATCH,PROXY");
   });
 
   it("filters disabled Direct before generation and keeps enabled empty Direct a no-op", async () => {
@@ -1006,8 +1032,8 @@ describe("listNodes", () => {
     const g = view.all.find((n) => n.name === "G");
     expect(g?.delay).toBe(40); // active member G #2
     expect(g?.members).toEqual([
-      { name: "G #1", delay: 90, history: [90], active: false },
-      { name: "G #2", delay: 40, history: [40], active: true },
+      { name: "G #1", type: "vless", delay: 90, history: [90], active: false },
+      { name: "G #2", type: "vless", delay: 40, history: [40], active: true },
     ]);
     // a singleton is unchanged (no members)
     expect(view.all.find((n) => n.name === "S")?.members).toBeUndefined();
@@ -1094,9 +1120,55 @@ describe("toNodeView per-URL latency (extra)", () => {
     );
     expect(g?.delay).toBe(30); // active member G #2, per-URL
     expect(g?.members).toEqual([
-      { name: "G #1", delay: 70, history: [70], active: false },
-      { name: "G #2", delay: 30, history: [30], active: true },
+      { name: "G #1", type: "vless", delay: 70, history: [70], active: false },
+      { name: "G #2", type: "vless", delay: 30, history: [30], active: true },
     ]);
+  });
+
+  it("attaches member transport/security metadata and implicit TLS via proxyMeta", () => {
+    const dbProxies: ProxyConfig[] = [
+      px("G", "a.com", { tls: true, network: "xhttp" }),
+      { name: "G", type: "trojan", server: "b.com", port: 443, password: "pw" },
+      { name: "HY2", type: "hysteria2", server: "c.com", port: 443, password: "pw" },
+    ];
+    const meta = proxyMeta(dbProxies);
+    expect(meta.get("HY2")).toEqual({ security: "tls" });
+    expect(meta.get("G #1")).toEqual({ network: "xhttp", security: "tls" });
+    expect(meta.get("G #2")).toEqual({ security: "tls" });
+
+    const view = toNodeView(
+      {
+        proxies: {
+          PROXY: { name: "PROXY", type: "Selector", now: "G", all: ["G", "HY2"], history: [] },
+          G: { name: "G", type: "URLTest", now: "G #2", all: ["G #1", "G #2"], history: [] },
+          "G #1": { name: "G #1", type: "VLESS", history: [{ time: "t", delay: 80 }] },
+          "G #2": { name: "G #2", type: "Trojan", history: [{ time: "t", delay: 40 }] },
+          HY2: { name: "HY2", type: "Hysteria2", history: [{ time: "t", delay: 50 }] },
+        },
+      },
+      meta,
+    );
+    const g = view.all.find((n) => n.name === "G");
+    expect(g?.members).toEqual([
+      {
+        name: "G #1",
+        delay: 80,
+        history: [80],
+        active: false,
+        type: "VLESS",
+        network: "xhttp",
+        security: "tls",
+      },
+      {
+        name: "G #2",
+        delay: 40,
+        history: [40],
+        active: true,
+        type: "Trojan",
+        security: "tls",
+      },
+    ]);
+    expect(view.all.find((n) => n.name === "HY2")).toMatchObject({ security: "tls" });
   });
 
   it("keeps active check history across HTTP refetches and switches", async () => {
@@ -1186,6 +1258,22 @@ describe("testDelay", () => {
       vi.fn(() => new Response("err", { status: 503 })),
     );
     expect(await testDelay("A")).toBe(0);
+  });
+
+  it("tests collapsed subgroups via /group/{name}/delay and returns the fastest member", async () => {
+    const fetchMock = vi.fn(() => json({ "G #1": 120, "G #2": 45, "G #3": 0 }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await testDelay("G", "https://www.gstatic.com/generate_204", true)).toBe(45);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/group/G/delay");
+  });
+
+  it("does not double-timeout by falling back to /proxies when /group returns 503", async () => {
+    const fetchMock = vi.fn(
+      () => new Response(JSON.stringify({ message: "timeout" }), { status: 503 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await testDelay("G", "https://www.gstatic.com/generate_204", true)).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

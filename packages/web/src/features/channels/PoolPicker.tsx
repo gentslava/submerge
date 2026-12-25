@@ -11,6 +11,7 @@ import {
   latencyClass,
   latencyLabel,
   latencyTextColors,
+  probeErrorTitle,
   typeBadges,
 } from "@/features/nodes/nodeView";
 import { warnIfNotApplied } from "@/lib/apply-toast";
@@ -240,8 +241,11 @@ function PoolGroup({
                 <span className="truncate text-sub font-medium text-text-primary">{n.name}</span>
                 {sub !== "" && <span className="truncate text-fine text-text-tertiary">{sub}</span>}
               </div>
-              <span className={cn("shrink-0 font-mono text-xs", latencyTextColors[lClass])}>
-                {latencyLabel(n.delay)}
+              <span
+                title={probeErrorTitle(n.delay, n.lastError)}
+                className={cn("shrink-0 font-mono text-xs", latencyTextColors[lClass])}
+              >
+                {latencyLabel(n.delay, n.lastError)}
               </span>
             </div>
           );
