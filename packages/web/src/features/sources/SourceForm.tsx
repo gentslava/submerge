@@ -80,7 +80,7 @@ export function SourceForm() {
     addMutation.mutate({
       value: data.value,
       hwid: !isNode && (data.hwid ?? false),
-      clientProfile: supportsClientProfile ? (data.clientProfile ?? "clash") : "clash",
+      ...(supportsClientProfile ? { clientProfile: data.clientProfile ?? "clash" } : {}),
     });
   }
 

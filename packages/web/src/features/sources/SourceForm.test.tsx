@@ -25,10 +25,7 @@ describe("SourceForm", () => {
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Добавить" }));
     await waitFor(() =>
-      expect(addSource).toHaveBeenCalledWith(
-        { value, hwid: false, clientProfile: "clash" },
-        expect.anything(),
-      ),
+      expect(addSource).toHaveBeenCalledWith({ value, hwid: false }, expect.anything()),
     );
   });
 
@@ -111,7 +108,7 @@ describe("SourceForm", () => {
 
     await waitFor(() =>
       expect(addSource).toHaveBeenCalledWith(
-        { value: "vless://uuid@example.com:443#NL", hwid: false, clientProfile: "clash" },
+        { value: "vless://uuid@example.com:443#NL", hwid: false },
         expect.anything(),
       ),
     );
