@@ -5,6 +5,7 @@ import {
 } from "@submerge/shared";
 import * as yaml from "js-yaml";
 import { describe, expect, it } from "vitest";
+import { networkProfileSchema } from "../gateway/engine-settings.js";
 import { buildDefaultConfig } from "./config.test-support.js";
 import {
   buildMultiConfig,
@@ -855,5 +856,121 @@ describe("buildMultiConfig — native Direct channel", () => {
     expect(cfg.rules).toEqual(["MATCH,DIRECT"]);
     expect(cfg["rule-providers"]).toBeUndefined();
     expect(cfg["geodata-mode"]).toBeUndefined();
+  });
+});
+
+describe("buildMultiConfig — REALITY defaults", () => {
+  it("enables support-x25519mlkem768 by default on REALITY proxies while respecting explicit values", () => {
+    const realityDefault: ProxyConfig = {
+      ...px("RealityDefault", "1.1.1.1"),
+      tls: true,
+      "reality-opts": { "public-key": "pk-a", "short-id": "aa" },
+    };
+    const realityOptOut: ProxyConfig = {
+      ...px("RealityOptOut", "1.1.1.2"),
+      tls: true,
+      "reality-opts": {
+        "public-key": "pk-b",
+        "short-id": "bb",
+        "support-x25519mlkem768": false,
+      },
+    };
+    const realitySubA: ProxyConfig = {
+      ...px("DupReality", "1.1.1.3"),
+      tls: true,
+      "reality-opts": { "public-key": "pk-c", "short-id": "cc" },
+    };
+    const realitySubB: ProxyConfig = {
+      ...px("DupReality", "1.1.1.4"),
+      tls: true,
+      "reality-opts": { "public-key": "pk-d", "short-id": "dd", "support-x25519mlkem768": true },
+    };
+    const realityNullFlag: ProxyConfig = {
+      ...px("RealityNull", "1.1.1.5"),
+      tls: true,
+      "reality-opts": {
+        "public-key": "pk-e",
+        "short-id": "ee",
+        "support-x25519mlkem768": null,
+      },
+    };
+    const emptyRealityPlaceholder: ProxyConfig = {
+      ...px("EmptyReality", "1.1.1.6"),
+      tls: true,
+      "reality-opts": {},
+    };
+    const plainTls: ProxyConfig = {
+      ...px("PlainTls", "1.1.1.7"),
+      tls: true,
+    };
+
+    const cfg = parse(
+      buildMultiConfig([
+        channel({
+          proxies: [
+            realityDefault,
+            realityOptOut,
+            realitySubA,
+            realitySubB,
+            realityNullFlag,
+            emptyRealityPlaceholder,
+            plainTls,
+          ],
+        }),
+      ]),
+    );
+    const byName = new Map(
+      (cfg.proxies as Array<Record<string, unknown>>).map((proxy) => [String(proxy.name), proxy]),
+    );
+
+    expect(byName.get("RealityDefault")?.["reality-opts"]).toEqual({
+      "public-key": "pk-a",
+      "short-id": "aa",
+      "support-x25519mlkem768": true,
+    });
+    expect(byName.get("RealityOptOut")?.["reality-opts"]).toEqual({
+      "public-key": "pk-b",
+      "short-id": "bb",
+      "support-x25519mlkem768": false,
+    });
+    expect(byName.get("DupReality #1")?.["reality-opts"]).toEqual({
+      "public-key": "pk-c",
+      "short-id": "cc",
+      "support-x25519mlkem768": true,
+    });
+    expect(byName.get("DupReality #2")?.["reality-opts"]).toEqual({
+      "public-key": "pk-d",
+      "short-id": "dd",
+      "support-x25519mlkem768": true,
+    });
+    expect(byName.get("RealityNull")?.["reality-opts"]).toEqual({
+      "public-key": "pk-e",
+      "short-id": "ee",
+      "support-x25519mlkem768": true,
+    });
+    expect(byName.get("EmptyReality")?.["reality-opts"]).toEqual({});
+    expect(byName.get("PlainTls")?.["reality-opts"]).toBeUndefined();
+    // Must not mutate caller-owned proxy snapshots.
+    expect(realityDefault["reality-opts"]).toEqual({ "public-key": "pk-a", "short-id": "aa" });
+
+    // Gateway mode preserves both outbound interface binding and defaulted REALITY opts.
+    const gatewayCfg = parse(
+      buildMultiConfig(
+        [channel({ proxies: [realityDefault] })],
+        "secret",
+        undefined,
+        undefined,
+        networkProfileSchema.parse({ profile: "gateway" }),
+      ),
+    );
+    expect(gatewayCfg.proxies[0]).toMatchObject({
+      name: "RealityDefault",
+      "interface-name": "eth0",
+      "reality-opts": {
+        "public-key": "pk-a",
+        "short-id": "aa",
+        "support-x25519mlkem768": true,
+      },
+    });
   });
 });

@@ -369,4 +369,41 @@ describe("single-node config", () => {
   it("rejects malformed JSON instead of accepting it as YAML", () => {
     expect(() => parseSingleNodeConfig('{"outbounds": [')).toThrow(/JSON/);
   });
+
+  it("validates optional support-x25519mlkem768 in mihomo REALITY configs", () => {
+    for (const flag of [false, true]) {
+      const valid = parseSingleNodeConfig(
+        JSON.stringify({
+          ...native,
+          tls: true,
+          "reality-opts": {
+            "public-key": publicKey,
+            "short-id": "0123456789abcdef",
+            "support-x25519mlkem768": flag,
+          },
+        }),
+      );
+      expect(valid["reality-opts"]).toEqual({
+        "public-key": publicKey,
+        "short-id": "0123456789abcdef",
+        "support-x25519mlkem768": flag,
+      });
+    }
+
+    for (const invalid of ["yes", null]) {
+      expect(() =>
+        parseSingleNodeConfig(
+          JSON.stringify({
+            ...native,
+            tls: true,
+            "reality-opts": {
+              "public-key": publicKey,
+              "short-id": "0123456789abcdef",
+              "support-x25519mlkem768": invalid,
+            },
+          }),
+        ),
+      ).toThrow(/Reality/);
+    }
+  });
 });

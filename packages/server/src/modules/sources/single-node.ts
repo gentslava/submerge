@@ -147,9 +147,10 @@ function validateProxy(value: unknown): ProxyConfig {
           .string()
           .regex(/^(?:[0-9a-fA-F]{2}){0,8}$/)
           .default(""),
+        "support-x25519mlkem768": z.boolean().optional(),
       })
       .safeParse(proxy["reality-opts"]);
-    if (!reality.success) throw new Error("Некорректные publicKey или shortId Reality");
+    if (!reality.success) throw new Error("Некорректные параметры Reality");
     if (proxy.tls !== true) throw new Error("Reality требует TLS");
   }
   return proxy;

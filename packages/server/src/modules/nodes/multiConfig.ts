@@ -247,6 +247,34 @@ function geoTopLevel(nonDefault: ChannelConfigInput[]): Record<string, unknown> 
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Modern Xray-core REALITY servers (v26.9.8+) require the X25519MLKEM768 key
+// share in TLS ClientHello, while mihomo defaults `support-x25519mlkem768` to
+// false. Enable it whenever a REALITY proxy (non-empty `public-key`) does not
+// explicitly specify the flag (preserving an explicit `false` opt-out while
+// treating absent or YAML `null` values as unset).
+function withDefaultRealityOpts(proxy: ProxyConfig): ProxyConfig {
+  const realityOpts = proxy["reality-opts"];
+  if (
+    !isRecord(realityOpts) ||
+    typeof realityOpts["public-key"] !== "string" ||
+    realityOpts["public-key"].trim() === "" ||
+    realityOpts["support-x25519mlkem768"] != null
+  ) {
+    return proxy;
+  }
+  return {
+    ...proxy,
+    "reality-opts": {
+      ...realityOpts,
+      "support-x25519mlkem768": true,
+    },
+  };
+}
+
 // The single rule that routes the speed-test host through the hidden PROBE group,
 // placed above all channel rules. None when there are no nodes to test.
 function probeRules(noProxies: boolean): string[] {
@@ -560,9 +588,10 @@ export function buildMultiConfigDocument(
 
   // Bind only VPN sockets to WAN. DIRECT and LAN DNS must select their connected
   // interface through TUN's destination-aware interface finder.
-  const unique = dedupeNames(flat, reservedGroupNames).map((proxy) =>
-    gateway ? { ...proxy, "interface-name": gateway.outboundInterface } : proxy,
-  );
+  const unique = dedupeNames(flat, reservedGroupNames).map((proxy) => {
+    const normalized = withDefaultRealityOpts(proxy);
+    return gateway ? { ...normalized, "interface-name": gateway.outboundInterface } : normalized;
+  });
   const nameAt = (index: number): string => (unique[index] as ProxyConfig).name;
   // All of a channel's top-level names — used for PROXY (the manual selector lists
   // every node the default channel DEFINES, i.e. the whole inventory).
