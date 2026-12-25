@@ -117,7 +117,7 @@ test("paste adds exactly one static node and excludes HWID", async ({ page }) =>
   await expect(page.locator(".source-row")).toHaveCount(1);
   await expect(page.getByText("1 узел", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Перечитать конфиг" })).toBeVisible();
-  expect(fixture.inputs).toEqual([{ value: configText, hwid: false }]);
+  expect(fixture.inputs).toEqual([{ value: configText, hwid: false, clientProfile: "clash" }]);
   expect(fixture.sources[0]?.kind).toBe("node");
   expect(fixture.sources[0]?.proxies).toHaveLength(1);
   await expect(page.getByLabel("Ссылка источника")).toHaveValue("");
