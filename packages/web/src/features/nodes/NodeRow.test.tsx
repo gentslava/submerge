@@ -177,4 +177,22 @@ describe("NodeRow", () => {
     expect(screen.getAllByText("VLESS · XHTTP · TLS")).toHaveLength(2);
     expect(screen.getAllByText("VLESS · GRPC · Reality")).toHaveLength(2);
   });
+
+  it("renders backup and runtime health badges and triggers onToggleBackup", () => {
+    const onToggleBackup = vi.fn();
+    const item: NodeItem = {
+      name: "NL · запас",
+      type: "vless",
+      delay: 85,
+      history: [85],
+      backup: true,
+      runtimeHealth: { errors15m: 5, degraded: true, lastErrorKind: "http-521" },
+    };
+    render(<NodeRow {...base} item={item} onToggleBackup={onToggleBackup} />);
+
+    expect(screen.getAllByText("резерв")).toHaveLength(2);
+    expect(screen.getAllByText("сбои · 5")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Сделать NL · запас основным" }));
+    expect(onToggleBackup).toHaveBeenCalledWith(false);
+  });
 });

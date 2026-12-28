@@ -1,4 +1,4 @@
-import { PROBE_GROUP } from "@submerge/shared";
+import { type NodeBandwidthSource, PROBE_GROUP } from "@submerge/shared";
 import { measureDownload, selectProxy } from "../../clients/mihomo.js";
 import type { Db } from "../../db/client.js";
 import { setNodeBandwidth } from "./bandwidth.js";
@@ -6,6 +6,7 @@ import { setNodeBandwidth } from "./bandwidth.js";
 export interface SpeedTestResult {
   mbps: number;
   testedAt: number; // epoch ms
+  source: NodeBandwidthSource;
 }
 
 // Probes share one PROBE group + saturate the link, so run at most one at a time:
@@ -20,8 +21,8 @@ async function runSpeedTest(db: Db, node: string): Promise<SpeedTestResult> {
   try {
     const { mbps } = await measureDownload();
     const testedAt = Date.now();
-    setNodeBandwidth(db, node, mbps, testedAt);
-    return { mbps, testedAt };
+    setNodeBandwidth(db, node, mbps, testedAt, "speedtest");
+    return { mbps, testedAt, source: "speedtest" };
   } finally {
     // Restore PROBE → REJECT (its default): the test host is only reachable while a
     // test is actively pinning a node, never leaked direct or tunneled otherwise.

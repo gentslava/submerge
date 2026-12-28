@@ -1,5 +1,6 @@
 import type { Channel, DecisionEntry, ProxyChannel } from "@submerge/shared";
 import type { ProxiesResponse } from "../../clients/mihomo.js";
+import type { RuntimeHealthScore } from "../nodes/health.js";
 import { ChannelController, toGroupView } from "./controller.js";
 import { groupNameFor } from "./pool.js";
 import { policyProbe } from "./service.js";
@@ -11,6 +12,10 @@ export interface RegistryDeps {
   select: (group: string, name: string) => Promise<void>;
   clearFixed: (group: string) => Promise<void>;
   bandwidthOf?: (name: string) => number | null;
+  runtimeHealthOf?: (name: string) => RuntimeHealthScore | null;
+  isBackup?: (name: string) => boolean;
+  /** Optional per-tick factory to avoid repeated DB queries inside a poll tick. */
+  createBackupMatcher?: () => (name: string) => boolean;
   persistReason: (channelId: string, reason: string, at: number) => void;
   now: () => number;
 }
@@ -32,6 +37,7 @@ interface ChannelBox {
 export class ControllerRegistry {
   private controllers = new Map<string, ChannelController>();
   private boxes = new Map<string, ChannelBox>();
+  private currentBackupMatcher: ((name: string) => boolean) | null = null;
 
   constructor(private deps: RegistryDeps) {}
 
@@ -68,6 +74,13 @@ export class ControllerRegistry {
         checkCurrent();
       },
       ...(this.deps.bandwidthOf ? { bandwidthOf: this.deps.bandwidthOf } : {}),
+      ...(this.deps.runtimeHealthOf ? { runtimeHealthOf: this.deps.runtimeHealthOf } : {}),
+      ...(this.deps.createBackupMatcher || this.deps.isBackup
+        ? {
+            isBackup: (name: string) =>
+              this.currentBackupMatcher?.(name) ?? this.deps.isBackup?.(name) ?? false,
+          }
+        : {}),
       persistReason: (reason, at) => {
         checkCurrent();
         this.deps.persistReason(channel.id, reason, at);
@@ -104,6 +117,7 @@ export class ControllerRegistry {
       }
     }
     if (!active.length) return;
+    this.currentBackupMatcher = this.deps.createBackupMatcher?.() ?? this.deps.isBackup ?? null;
     const px = (proxies ?? (await this.deps.fetchProxies())).proxies;
     for (const ch of active) {
       const pending = this.boxes.get(ch.id);

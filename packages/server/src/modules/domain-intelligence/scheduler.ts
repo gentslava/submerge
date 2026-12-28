@@ -322,13 +322,32 @@ export type DomainValidationExecutorFailureCategory = Extract<
   | "infrastructure-failure"
 >;
 
+const SAFE_SOURCE_ID = /^[a-z0-9:_-]{1,64}$/iu;
+
+function sanitizeIncompleteSourceIds(ids?: readonly string[]): readonly string[] {
+  if (!ids || ids.length === 0) return [];
+  const out: string[] = [];
+  for (const id of ids) {
+    if (SAFE_SOURCE_ID.test(id) && !out.includes(id)) {
+      out.push(id);
+      if (out.length >= 8) break;
+    }
+  }
+  return out;
+}
+
 export class DomainValidationSchedulerError extends Error {
   readonly category: DomainValidationExecutorFailureCategory;
+  readonly incompleteSourceIds: readonly string[];
 
-  constructor(category: DomainValidationExecutorFailureCategory) {
+  constructor(
+    category: DomainValidationExecutorFailureCategory,
+    incompleteSourceIds?: readonly string[],
+  ) {
     super("domain validation operation failed");
     this.name = "DomainValidationSchedulerError";
     this.category = category;
+    this.incompleteSourceIds = sanitizeIncompleteSourceIds(incompleteSourceIds);
   }
 }
 
@@ -880,8 +899,10 @@ export class DomainValidationScheduler {
     this.failureReported = true;
     const category =
       error instanceof DomainValidationSchedulerError ? error.category : "infrastructure-failure";
+    const sources =
+      error instanceof DomainValidationSchedulerError ? error.incompleteSourceIds : undefined;
     try {
-      this.onError?.(new DomainValidationSchedulerError(category));
+      this.onError?.(new DomainValidationSchedulerError(category, sources));
     } catch {
       // Reporting must not escape into a scheduler pulse or reveal the source error.
     }

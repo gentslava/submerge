@@ -7,6 +7,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { describe, expect, it } from "vitest";
 import { createDb } from "./client.js";
 import {
+  backupNodes,
   channelPool,
   channels,
   domainAutomaticBudgets,
@@ -19,6 +20,7 @@ import {
   domainRuleOwnership,
   domainValidationAttempts,
   domainValidationRuns,
+  nodeBandwidth,
   settings,
   sources,
 } from "./schema.js";
@@ -54,6 +56,7 @@ const preDomainEvidenceMigrationsFolder = () => migrationsThrough(9, "pre-domain
 const preDomainReviewMigrationsFolder = () => migrationsThrough(10, "pre-domain-review");
 const preDomainApplyMigrationsFolder = () => migrationsThrough(11, "pre-domain-apply");
 const preClientProfileMigrationsFolder = () => migrationsThrough(14, "pre-client-profile");
+const preBackupAndBandwidthMigrationsFolder = () => migrationsThrough(15, "pre-backup-bandwidth");
 
 describe("db", () => {
   it("creates and reads a source in an in-memory DB", () => {
@@ -635,6 +638,26 @@ describe("db", () => {
       hwid: true,
       clientProfile: "clash",
     });
+    expect(testDb.$client.pragma("integrity_check")).toEqual([{ integrity_check: "ok" }]);
+  });
+
+  it("adds backup_nodes table and node_bandwidth.source defaulting to passive", () => {
+    const testDb = createDb(":memory:");
+    migrate(testDb, { migrationsFolder: preBackupAndBandwidthMigrationsFolder() });
+    testDb.$client
+      .prepare("INSERT INTO node_bandwidth (node_name, mbps, tested_at) VALUES (?, ?, ?)")
+      .run("NL", 85.5, 1_700_000_000_000);
+
+    migrate(testDb, { migrationsFolder });
+
+    expect(testDb.select().from(nodeBandwidth).get()).toEqual({
+      nodeName: "NL",
+      mbps: 85.5,
+      testedAt: 1_700_000_000_000,
+      source: "passive",
+    });
+    testDb.insert(backupNodes).values({ name: "NL · запас" }).run();
+    expect(testDb.select().from(backupNodes).all()).toEqual([{ name: "NL · запас" }]);
     expect(testDb.$client.pragma("integrity_check")).toEqual([{ integrity_check: "ok" }]);
   });
 });

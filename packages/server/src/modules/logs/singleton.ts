@@ -28,6 +28,7 @@ import {
   DomainValidationSchedulerError,
 } from "../domain-intelligence/scheduler.js";
 import { getDomainIntelligenceSettingsView } from "../domain-intelligence/service.js";
+import { nodeHealthTracker } from "../nodes/health.js";
 import { hasDomainValidationRoute, registerConfigApplyOwner } from "../nodes/service.js";
 import { LogHub } from "./hub.js";
 
@@ -84,6 +85,9 @@ export const domainValidationScheduler = new DomainValidationScheduler({
           error instanceof DomainValidationSchedulerError
             ? error.category
             : "infrastructure-failure",
+        ...(error instanceof DomainValidationSchedulerError && error.incompleteSourceIds.length > 0
+          ? { sources: error.incompleteSourceIds.join(",") }
+          : {}),
       },
       error,
     ),
@@ -193,8 +197,10 @@ export function shutdownDomainIntelligenceRuntime(): Promise<void> {
 
 export const logHub = new LogHub({
   openLogStream,
-  onMihomoFrame: (frame, observedAt) =>
-    domainIntelligenceObserver.observeLogFrame(frame, observedAt),
+  onMihomoFrame: (frame, observedAt) => {
+    nodeHealthTracker.observeLogFrame(frame, observedAt);
+    domainIntelligenceObserver.observeLogFrame(frame, observedAt);
+  },
   onMihomoFrameError: (err) => {
     log.warn({ err }, "domain observation hook failed");
   },

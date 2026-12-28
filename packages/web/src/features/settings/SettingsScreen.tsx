@@ -1,4 +1,9 @@
-import { type ChannelPolicy, DEFAULT_POLL_INTERVAL, DEFAULT_SPEED_POLICY } from "@submerge/shared";
+import {
+  type ChannelPolicy,
+  DEFAULT_BACKUP_NODE_PATTERN,
+  DEFAULT_POLL_INTERVAL,
+  DEFAULT_SPEED_POLICY,
+} from "@submerge/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Eye, EyeOff, type LucideIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
@@ -49,8 +54,11 @@ export function SettingsScreen() {
 
   const settingsMutation = useMutation(
     trpc.settings.set.mutationOptions({
-      onSuccess: (data) => {
+      onSuccess: (data, variables) => {
         void invalidate();
+        if (variables.key === "backupNodePattern") {
+          void qc.invalidateQueries({ queryKey: trpc.nodes.list.queryKey() });
+        }
         toast.success("Сохранено");
         warnIfNotApplied(data.applied);
       },
@@ -90,6 +98,7 @@ export function SettingsScreen() {
   const hwid = data?.hwid;
   const mihomoSecret = data?.mihomoSecret ?? "";
   const proxyEndpoint = data?.proxyEndpoint ?? PROXY_ENDPOINT;
+  const backupNodePattern = data?.backupNodePattern ?? "";
   const engine = liveIndicator(
     healthQuery.isLoading ? null : (healthQuery.data?.connected ?? false),
     { idle: "Проверка", ok: "Подключено", down: "Отключено" },
@@ -147,6 +156,17 @@ export function SettingsScreen() {
               {...(activeNode !== undefined ? { activeNode } : {})}
               onChange={(p) => setPolicyMutation.mutate({ id: "default", policy: p })}
             />
+            <Row
+              label="Авто-резерв узлов"
+              sub="Узлы с этими словами в названии (через запятую) автоматически попадают в резерв и включаются только при отказе основных"
+            >
+              <BackupPatternControl
+                key={backupNodePattern}
+                initial={backupNodePattern}
+                disabled={settingsMutation.isPending}
+                onSave={(v) => settingsMutation.mutate({ key: "backupNodePattern", value: v })}
+              />
+            </Row>
             <div className="flex flex-col gap-2 px-[18px] py-4">
               <span className="text-sm font-medium text-text-primary">История решений</span>
               {decisionsQuery.data && decisionsQuery.data.length > 0 ? (
@@ -340,5 +360,67 @@ function SecretField({ value, onSave }: { value: string; onSave(v: string): void
       />
       <IconButton onClick={() => copyToClipboard(value)} label="Скопировать секрет" icon={Copy} />
     </FieldBox>
+  );
+}
+
+function BackupPatternControl({
+  initial,
+  disabled,
+  onSave,
+}: {
+  initial: string;
+  disabled: boolean;
+  onSave(v: string): void;
+}) {
+  const [draft, setDraft] = useState(initial);
+  const trimmed = draft.trim();
+  const dirty = trimmed !== initial.trim();
+  const showPreset = trimmed === "" && !dirty;
+  return (
+    <div className="flex w-full flex-wrap items-center gap-2">
+      <Input
+        aria-label="Ключевые слова авто-резерва"
+        placeholder="выключено · напр. запас, backup"
+        value={draft}
+        disabled={disabled}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && dirty && !disabled) {
+            e.preventDefault();
+            onSave(trimmed);
+          }
+        }}
+        onBlur={() => {
+          if (dirty && !disabled) onSave(trimmed);
+        }}
+        className="settings-field-260 min-w-0 flex-1 font-mono text-sub"
+      />
+      {showPreset ? (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={disabled}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            setDraft(DEFAULT_BACKUP_NODE_PATTERN);
+            onSave(DEFAULT_BACKUP_NODE_PATTERN);
+          }}
+        >
+          Пресет
+        </Button>
+      ) : (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={disabled || !dirty}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onSave(trimmed)}
+        >
+          Сохранить
+        </Button>
+      )}
+    </div>
   );
 }

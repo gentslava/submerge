@@ -73,13 +73,28 @@ describe("operational event registry", () => {
     expect(makeOperationalEvent(key, toxicFields).draft.fields).toBeUndefined();
   });
 
-  it("exposes only the safe domain validation failure category", () => {
+  it("exposes only the safe domain validation failure category and sanitized sources", () => {
     expect(
       makeOperationalEvent("domain-validation-scheduler-failed", {
         ...toxicFields,
         category: "proxy-probe-failure",
       }).draft.fields,
     ).toEqual({ category: "proxy-probe-failure" });
+    expect(
+      makeOperationalEvent("domain-validation-scheduler-failed", {
+        category: "coverage-failure",
+        sources: "geosite,rule-provider:rp-4faab43c",
+      }).draft.fields,
+    ).toEqual({
+      category: "coverage-failure",
+      sources: "geosite,rule-provider:rp-4faab43c",
+    });
+    expect(
+      makeOperationalEvent("domain-validation-scheduler-failed", {
+        category: "coverage-failure",
+        sources: "https://secret.example.com/list.txt, example.com",
+      }).draft.fields,
+    ).toEqual({ category: "coverage-failure" });
     expect(
       makeOperationalEvent("domain-validation-scheduler-failed", {
         category: "private-upstream-message",

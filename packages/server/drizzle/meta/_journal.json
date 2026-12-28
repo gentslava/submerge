@@ -113,6 +113,13 @@
       "when": 1798181065156,
       "tag": "0015_source_client_profile",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1798441200000,
+      "tag": "0016_backup_nodes_and_bandwidth_source",
+      "breakpoints": true
     }
   ]
 }

@@ -10,18 +10,22 @@ interface NodeGroupProps {
   group: NodeGroupModel;
   now: string | null;
   pingingNames: Set<string>;
+  backupPending?: boolean;
   onSelect(name: string): void;
   onPing(name: string): void;
   onToggleExcluded(name: string, excluded: boolean): void;
+  onToggleBackup?(name: string, backup: boolean): void;
 }
 
 export function NodeGroup({
   group,
   now,
   pingingNames,
+  backupPending = false,
   onSelect,
   onPing,
   onToggleExcluded,
+  onToggleBackup,
 }: NodeGroupProps) {
   const [collapsed, setCollapsed] = useState(false);
   const usage = group.source?.meta;
@@ -111,9 +115,13 @@ export function NodeGroup({
             item={n}
             isActive={now === n.name}
             pinging={pingingNames.has(n.name)}
+            backupPending={backupPending}
             onSelect={() => onSelect(n.name)}
             onPing={() => onPing(n.name)}
             onToggleExcluded={(excluded) => onToggleExcluded(n.name, excluded)}
+            {...(onToggleBackup
+              ? { onToggleBackup: (backup: boolean) => onToggleBackup(n.name, backup) }
+              : {})}
           />
         ))}
     </div>

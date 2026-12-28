@@ -95,6 +95,7 @@ const responses: Record<string, unknown> = {
   "channels.publishedLists": [],
   "gateway.readiness": { profile: "proxy", ready: true, checks: [{ name: "runtime", ok: true }] },
   "nodes.bandwidth": [],
+  "nodes.setBackup": { ok: true, applied: true },
   "nodes.health": { connected: true },
   "channels.recentDecisions": [],
   "connections.list": { connections: [] },

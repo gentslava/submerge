@@ -181,7 +181,10 @@ export class DomainValidationExecutor {
       );
 
     if (preflightCoverage.status === "incomplete") {
-      throw new DomainValidationSchedulerError("coverage-failure");
+      throw new DomainValidationSchedulerError(
+        "coverage-failure",
+        preflightCoverage.incompleteSourceIds,
+      );
     }
     if (preflightCoverage.status === "covered") {
       let decision: ReturnType<typeof decideCandidate>;

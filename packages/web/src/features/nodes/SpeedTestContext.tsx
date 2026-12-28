@@ -1,12 +1,21 @@
+import type { NodeBandwidthSource } from "@submerge/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useTRPC } from "@/lib/trpc";
 
+export interface NodeBandwidthReading {
+  mbps: number;
+  source: NodeBandwidthSource;
+  testedAt: number;
+}
+
 interface SpeedTestValue {
   // Cached download throughput (Mbps) for a node, or null when never measured.
   mbpsOf: (name: string) => number | null;
+  // Full cached reading including provenance (active speedtest vs passive traffic peak).
+  bandwidthOf?: (name: string) => NodeBandwidthReading | null;
   // Nodes with a measurement currently running (drive the row spinner).
   testing: ReadonlySet<string>;
   // Ask to run a test for a node (opens the traffic-cost confirmation).
@@ -50,9 +59,19 @@ export function SpeedTestProvider({ children }: { children: ReactNode }) {
     });
 
   const value = useMemo<SpeedTestValue>(() => {
-    const byName = new Map((bandwidthQuery.data ?? []).map((b) => [b.nodeName, b.mbps]));
+    const byName = new Map<string, NodeBandwidthReading>(
+      (bandwidthQuery.data ?? []).map((b) => [
+        b.nodeName,
+        {
+          mbps: b.mbps,
+          source: b.source ?? "passive",
+          testedAt: b.testedAt,
+        },
+      ]),
+    );
     return {
-      mbpsOf: (name) => byName.get(name) ?? null,
+      mbpsOf: (name) => byName.get(name)?.mbps ?? null,
+      bandwidthOf: (name) => byName.get(name) ?? null,
       testing,
       request: (name) => setPending(name),
     };

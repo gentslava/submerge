@@ -39,6 +39,7 @@ vi.mock("../modules/logs/singleton.js", () => ({
   wakeDomainRuleApplyWorker: vi.fn(() => true),
 }));
 vi.mock("../modules/nodes/service.js", () => ({
+  applyBackupFlags: vi.fn((view) => view),
   applyConfig: vi.fn(async () => ({ nodes: 0, applied: true })),
   collectActiveRoutingInputs: vi.fn(() => ({ inputs: [], inventory: [] })),
   collectProxies: vi.fn(() => []),

@@ -7,6 +7,8 @@ import {
   Ellipsis,
   Gauge,
   Loader2,
+  Shield,
+  ShieldOff,
   Undo2,
   Zap,
 } from "lucide-react";
@@ -16,10 +18,12 @@ import { useDismissiblePopup } from "@/hooks/use-dismissible-popup";
 import { cn } from "@/lib/utils";
 import {
   dotColors,
+  formatBandwidthBadge,
   latencyClass,
   latencyLabel,
   latencyTextColors,
   probeErrorTitle,
+  runtimeHealthBadge,
   serverCountLabel,
   typeBadges,
 } from "./nodeView";
@@ -29,36 +33,48 @@ interface NodeRowProps {
   item: NodeItem;
   isActive: boolean;
   pinging?: boolean;
+  backupPending?: boolean;
   onSelect(): void;
   onPing(): void;
   onToggleExcluded(excluded: boolean): void;
+  onToggleBackup?(backup: boolean): void;
 }
 
 export function NodeRow({
   item,
   isActive,
   pinging = false,
+  backupPending = false,
   onSelect,
   onPing,
   onToggleExcluded,
+  onToggleBackup,
 }: NodeRowProps) {
   const lClass = latencyClass(item.delay);
   const members = item.members ?? [];
   const isGroup = members.length > 0;
   const isExcluded = item.excluded ?? false;
+  const isBackup = item.backup ?? false;
+  const isBackupAuto = item.backupAuto ?? false;
   const [expanded, setExpanded] = useState(false);
   const speedTest = useSpeedTest();
-  // Cached throughput (Phase 4c). Works for a collapsed group too: the group name is
-  // in the hidden PROBE group, so the test routes through whichever member the group
-  // currently resolves to — i.e. "how fast this group is right now".
-  const mbps = speedTest?.mbpsOf(item.name) ?? null;
+  // Cached throughput: distinguish active speed tests ("74 Мбит/с") from passive
+  // traffic peaks ("пик 367 Мбит/с") and omit sub-1 Mbps passive noise.
+  const bwEntry = speedTest?.bandwidthOf
+    ? speedTest.bandwidthOf(item.name)
+    : (() => {
+        const legacy = speedTest?.mbpsOf(item.name) ?? null;
+        return legacy != null ? { mbps: legacy, source: "speedtest" as const, testedAt: 0 } : null;
+      })();
+  const bwBadge = formatBandwidthBadge(bwEntry);
+  const healthBadge = runtimeHealthBadge(item.runtimeHealth);
   const testing = speedTest?.testing.has(item.name) ?? false;
   const canSpeedTest = speedTest !== null;
   // Sub-line: a collapsed group shows its server count ("5 серверов"); a plain
-  // node shows its protocol badges (VLESS · TCP · Reality / · WS · TLS), plus the
-  // cached download speed once measured.
+  // node shows its protocol badges (VLESS · TCP · Reality / · WS · TLS).
   const badges = isGroup ? serverCountLabel(members.length) : typeBadges(item).join(" · ");
-  const sub = mbps != null ? `${badges} · ${mbps.toFixed(0)} Мбит/с` : badges;
+  const sub = bwBadge ? (badges ? `${badges} · ${bwBadge.text}` : bwBadge.text) : badges;
+  const subTitle = bwBadge?.title;
 
   // Dot + name (+ trailing chevron for groups) + sub. The dot stays the first
   // element in both the group and singleton layouts so status dots line up.
@@ -69,8 +85,31 @@ export function NodeRow({
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="truncate text-sm font-semibold text-text-primary">{item.name}</span>
           {isExcluded && (
-            <span className="shrink-0 rounded-full bg-hover px-[7px] py-0.5 text-[9px] font-semibold uppercase tracking-[0.4px] text-text-tertiary">
+            <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-fine font-semibold uppercase text-text-tertiary">
               исключён
+            </span>
+          )}
+          {!isExcluded && isBackup && (
+            <span
+              title={
+                isBackupAuto
+                  ? "Резервный узел (по правилу авто-резерва) — включается только при отказе основных"
+                  : "Резервный узел — включается только при отказе основных"
+              }
+              className="shrink-0 rounded-full bg-slow-bg px-2 py-0.5 text-fine font-semibold text-slow"
+            >
+              {isBackupAuto ? "резерв · авто" : "резерв"}
+            </span>
+          )}
+          {!isExcluded && healthBadge && (
+            <span
+              title={healthBadge.title}
+              className={cn(
+                "shrink-0 rounded-full px-2 py-0.5 font-mono text-fine font-semibold",
+                healthBadge.degraded ? "bg-timeout-bg text-timeout" : "bg-slow-bg text-slow",
+              )}
+            >
+              {healthBadge.label}
             </span>
           )}
           {isGroup && (
@@ -83,7 +122,11 @@ export function NodeRow({
             />
           )}
         </span>
-        {sub !== "" && <span className="truncate text-xs text-text-tertiary">{sub}</span>}
+        {sub !== "" && (
+          <span title={subTitle} className="truncate text-xs text-text-tertiary">
+            {sub}
+          </span>
+        )}
       </div>
     </>
   );
@@ -94,10 +137,15 @@ export function NodeRow({
         item={item}
         isActive={isActive}
         pinging={pinging}
+        backupPending={backupPending}
         testing={testing}
         canSpeedTest={canSpeedTest}
         isExcluded={isExcluded}
+        isBackup={isBackup}
+        isBackupAuto={isBackupAuto}
+        healthBadge={healthBadge}
         sub={sub}
+        subTitle={subTitle}
         isGroup={isGroup}
         expanded={expanded}
         onToggleExpanded={() => setExpanded((value) => !value)}
@@ -105,6 +153,7 @@ export function NodeRow({
         onPing={onPing}
         onSpeedTest={() => speedTest?.request(item.name)}
         onToggleExcluded={onToggleExcluded}
+        {...(onToggleBackup ? { onToggleBackup } : {})}
       />
 
       <div
@@ -180,6 +229,43 @@ export function NodeRow({
           )}
         </div>
 
+        {/* Backup tier toggle — keep node out of primary auto-selection.
+            Title sits on the wrapper div so hovering a disabled auto-backup button
+            still explains why it is locked by the Settings rule. */}
+        {onToggleBackup && (
+          <div
+            title={
+              isBackupAuto
+                ? "В резерве по правилу авто-резерва (см. Настройки)"
+                : isBackup
+                  ? "Вернуть в основные узлы"
+                  : "Перевести в резерв (только при отказе основных)"
+            }
+            className="flex w-10 shrink-0 justify-center"
+          >
+            <button
+              type="button"
+              disabled={isExcluded || isBackupAuto || backupPending}
+              onClick={() => onToggleBackup(!isBackup)}
+              aria-label={
+                isBackup ? `Сделать ${item.name} основным` : `Перевести ${item.name} в резерв`
+              }
+              className={cn(
+                "flex h-10 w-10 items-center justify-center rounded-md transition-colors hover:bg-hover disabled:pointer-events-none disabled:opacity-50",
+                isBackup
+                  ? "text-slow hover:text-text-primary"
+                  : "text-text-tertiary hover:text-slow",
+              )}
+            >
+              {isBackup ? (
+                <ShieldOff className="h-[18px] w-[18px]" aria-hidden="true" />
+              ) : (
+                <Shield className="h-[18px] w-[18px]" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        )}
+
         {/* Exclude toggle — deny-list a node (dropped from the engine) or restore it */}
         <div className="flex w-10 shrink-0 justify-center">
           <button
@@ -233,6 +319,7 @@ export function NodeRow({
         members.map((m) => {
           const memberMeta = typeBadges(m).join(" · ");
           const memberTitle = probeErrorTitle(m.delay, m.lastError);
+          const memberHealth = runtimeHealthBadge(m.runtimeHealth);
           return (
             <div key={m.name}>
               <div className="node-member-mobile flex items-center justify-between gap-3 border-b border-border-subtle bg-elevated px-4 py-3">
@@ -245,8 +332,23 @@ export function NodeRow({
                     )}
                   />
                   <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="truncate text-sub text-text-secondary">
-                      {m.active ? `${m.name} · активен` : m.name}
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-sub text-text-secondary">
+                        {m.active ? `${m.name} · активен` : m.name}
+                      </span>
+                      {memberHealth && (
+                        <span
+                          title={memberHealth.title}
+                          className={cn(
+                            "shrink-0 rounded-full px-1.5 py-0.5 font-mono text-fine font-semibold",
+                            memberHealth.degraded
+                              ? "bg-timeout-bg text-timeout"
+                              : "bg-slow-bg text-slow",
+                          )}
+                        >
+                          {memberHealth.label}
+                        </span>
+                      )}
                     </span>
                     {memberMeta !== "" && (
                       <span className="truncate text-xs text-text-tertiary">{memberMeta}</span>
@@ -273,8 +375,23 @@ export function NodeRow({
                     )}
                   />
                   <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="truncate text-sm text-text-secondary">
-                      {m.active ? `${m.name} · активен` : m.name}
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-sm text-text-secondary">
+                        {m.active ? `${m.name} · активен` : m.name}
+                      </span>
+                      {memberHealth && (
+                        <span
+                          title={memberHealth.title}
+                          className={cn(
+                            "shrink-0 rounded-full px-1.5 py-0.5 font-mono text-fine font-semibold",
+                            memberHealth.degraded
+                              ? "bg-timeout-bg text-timeout"
+                              : "bg-slow-bg text-slow",
+                          )}
+                        >
+                          {memberHealth.label}
+                        </span>
+                      )}
                     </span>
                     {memberMeta !== "" && (
                       <span className="truncate text-xs text-text-tertiary">{memberMeta}</span>
@@ -289,10 +406,11 @@ export function NodeRow({
                     {latencyLabel(m.delay, m.lastError)}
                   </span>
                 </div>
-                {/* Mirror the parent's ping / speed-test / exclude cells so member
+                {/* Mirror the parent's ping / speed-test / backup / exclude cells so member
                     delay values line up. */}
                 <span aria-hidden="true" className="w-12 shrink-0" />
                 <span aria-hidden="true" className="w-12 shrink-0" />
+                {onToggleBackup && <span aria-hidden="true" className="w-10 shrink-0" />}
                 <span aria-hidden="true" className="w-10 shrink-0" />
                 <span aria-hidden="true" className="w-[120px] shrink-0" />
               </div>
@@ -307,10 +425,15 @@ interface MobileNodeRowProps {
   item: NodeItem;
   isActive: boolean;
   pinging: boolean;
+  backupPending: boolean;
   testing: boolean;
   canSpeedTest: boolean;
   isExcluded: boolean;
+  isBackup: boolean;
+  isBackupAuto: boolean;
+  healthBadge: { label: string; title: string; degraded: boolean } | null;
   sub: string;
+  subTitle: string | undefined;
   isGroup: boolean;
   expanded: boolean;
   onToggleExpanded(): void;
@@ -318,16 +441,22 @@ interface MobileNodeRowProps {
   onPing(): void;
   onSpeedTest(): void;
   onToggleExcluded(excluded: boolean): void;
+  onToggleBackup?(backup: boolean): void;
 }
 
 function MobileNodeRow({
   item,
   isActive,
   pinging,
+  backupPending,
   testing,
   canSpeedTest,
   isExcluded,
+  isBackup,
+  isBackupAuto,
+  healthBadge,
   sub,
+  subTitle,
   isGroup,
   expanded,
   onToggleExpanded,
@@ -335,6 +464,7 @@ function MobileNodeRow({
   onPing,
   onSpeedTest,
   onToggleExcluded,
+  onToggleBackup,
 }: MobileNodeRowProps) {
   const menu = useDismissiblePopup({ preferredPlacement: "above" });
   const lClass = latencyClass(item.delay);
@@ -393,8 +523,47 @@ function MobileNodeRow({
         </span>
       </div>
 
+      {(isExcluded || isBackup || healthBadge) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isExcluded && (
+            <span className="shrink-0 whitespace-nowrap rounded-full bg-hover px-2 py-0.5 text-fine font-semibold uppercase text-text-tertiary">
+              исключён
+            </span>
+          )}
+          {!isExcluded && isBackup && (
+            <span
+              title={
+                isBackupAuto
+                  ? "Резервный узел (по правилу авто-резерва) — включается только при отказе основных"
+                  : "Резервный узел — включается только при отказе основных"
+              }
+              className="shrink-0 whitespace-nowrap rounded-full bg-slow-bg px-2 py-0.5 text-fine font-semibold text-slow"
+            >
+              {isBackupAuto ? "резерв · авто" : "резерв"}
+            </span>
+          )}
+          {!isExcluded && healthBadge && (
+            <span
+              title={healthBadge.title}
+              className={cn(
+                "shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-fine font-semibold",
+                healthBadge.degraded ? "bg-timeout-bg text-timeout" : "bg-slow-bg text-slow",
+              )}
+            >
+              {healthBadge.label}
+            </span>
+          )}
+        </div>
+      )}
+
       <div className="flex min-w-0 items-center justify-between gap-3">
-        <span className="min-w-0 truncate text-xs text-text-tertiary">{sub}</span>
+        {sub !== "" ? (
+          <span title={subTitle} className="min-w-0 truncate text-xs text-text-tertiary">
+            {sub}
+          </span>
+        ) : (
+          <span aria-hidden="true" className="min-w-0 flex-1" />
+        )}
         <div className="flex shrink-0 items-center gap-2">
           {isActive ? (
             <Button
@@ -456,6 +625,17 @@ function MobileNodeRow({
                     onClick={() => {
                       menu.closeAndRestoreFocus();
                       onSpeedTest();
+                    }}
+                  />
+                )}
+                {onToggleBackup && !isBackupAuto && (
+                  <MenuItem
+                    label={isBackup ? "Сделать основным" : "Перевести в резерв"}
+                    icon={isBackup ? ShieldOff : Shield}
+                    disabled={isExcluded || backupPending}
+                    onClick={() => {
+                      menu.closeAndRestoreFocus();
+                      onToggleBackup(!isBackup);
                     }}
                   />
                 )}

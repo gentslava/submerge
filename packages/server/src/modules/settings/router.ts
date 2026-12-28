@@ -4,7 +4,7 @@ import { db } from "../../db/client.js";
 import { operationalLog } from "../../log.js";
 import { protectedProcedure, router } from "../../trpc/trpc.js";
 import { reconcileDomainRuleDeployment } from "../logs/singleton.js";
-import { applyConfig } from "../nodes/service.js";
+import { applyConfig, MAX_BACKUP_PATTERN_LENGTH } from "../nodes/service.js";
 import {
   beginMihomoSecretRotation,
   getMihomoSecretRotationPersistenceState,
@@ -23,6 +23,12 @@ export const settingsRouter = router({
     ) {
       throw new TRPCError({ code: "FORBIDDEN", message: "managed settings are read-only" });
     }
+    if (input.key === "backupNodePattern" && input.value.length > MAX_BACKUP_PATTERN_LENGTH) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: `Правило авто-резерва не может быть длиннее ${MAX_BACKUP_PATTERN_LENGTH} символов`,
+      });
+    }
     if (input.key !== "mihomoSecret") setSetting(db, input.key, input.value);
     // The secret is editable, but the confirmed DB value must stay unchanged until
     // Mihomo authenticates with the replacement. The serialized raw apply creates a
@@ -31,7 +37,9 @@ export const settingsRouter = router({
     // invokes the returned rollback. Ambiguous reload failures deliberately retain the
     // journal so a restart can probe both credentials instead of guessing.
     let applied = true;
-    if (input.key === "mihomoSecret") {
+    if (input.key === "backupNodePattern") {
+      ({ applied } = await applyConfig(db));
+    } else if (input.key === "mihomoSecret") {
       let rotationAttempt: MihomoSecretRotationAttempt | null = null;
       try {
         const result = await applyConfig(db, undefined, undefined, {

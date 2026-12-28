@@ -1,7 +1,12 @@
 import { PSEUDO_NODE_SET } from "@submerge/shared";
 import { getConnections, type MihomoConnection } from "../../clients/mihomo.js";
 import type { Db } from "../../db/client.js";
-import { getNodeBandwidth, setNodeBandwidth } from "./bandwidth.js";
+import { getNodeBandwidthEntry, setNodeBandwidth } from "./bandwidth.js";
+
+// Minimum observed download rate (Mbps) to count as a meaningful passive traffic
+// peak. Below 1 Mbps (idle heartbeats, DNS/TLS handshakes) is background noise
+// that previously rounded to a misleading "0 Мбит/с" badge in the UI.
+export const MIN_PASSIVE_BANDWIDTH_MBPS = 1;
 
 // Previous /connections snapshot: connection id → cumulative download bytes, and
 // the poll timestamp. Module-level (the live hub is a singleton) so successive
@@ -10,15 +15,25 @@ import { getNodeBandwidth, setNodeBandwidth } from "./bandwidth.js";
 let prevBytes = new Map<string, number>();
 let prevAt = 0;
 
+const INTERNAL_TIER_GROUP_RE = /^(?:AUTO|ch-[^:]+)-(?:primary|backup)$/u;
+
 // Skip anything that isn't a real exit node or collapsed subgroup: mihomo's
-// built-in policies/groups (DIRECT/REJECT/AUTO/PROXY/PROBE…) and top-level
-// channel groups (`ch-<id>`), while preserving channel-scoped subgroups (`ch-<id>::<base>`).
+// built-in policies/groups (DIRECT/REJECT/AUTO/PROXY/PROBE…), internal tier
+// groups (`AUTO-primary`, `ch-1-backup`), and top-level channel groups (`ch-<id>`),
+// while preserving channel-scoped subgroups (`ch-<id>::<base>`).
 function isRealNode(name: string): boolean {
   return (
     name.length > 0 &&
     !PSEUDO_NODE_SET.has(name) &&
+    !INTERNAL_TIER_GROUP_RE.test(name) &&
     (!name.startsWith("ch-") || name.includes("::"))
   );
+}
+
+/** Reset module-level poll state (for isolated unit tests). */
+export function resetPassiveBandwidthState(): void {
+  prevBytes = new Map();
+  prevAt = 0;
 }
 
 // Passive throughput (Phase 4c, variant b): diff /connections against the previous
@@ -46,6 +61,8 @@ export async function recordPassiveBandwidth(
 
   for (const c of conns) {
     curBytes.set(c.id, c.download);
+    // Do not attribute active PROBE speedtest/diagnostic connections as passive traffic.
+    if (c.chains.includes("PROBE")) continue;
     const targets = new Set<string>();
     for (const chain of c.chains) {
       if (isRealNode(chain)) targets.add(chain);
@@ -66,11 +83,12 @@ export async function recordPassiveBandwidth(
   if (elapsedSec > 0) {
     for (const [node, bytes] of perNodeDelta) {
       const mbps = (bytes * 8) / 1e6 / elapsedSec;
-      // Keep the peak observed usage (a truer capacity hint than a single noisy
-      // interval), but compare against the FRESH peak only — once the stored peak
-      // ages out (BANDWIDTH_MAX_AGE_MS) it reads as absent, so a new sample resets
-      // it rather than being dwarfed by a long-stale high. testedAt tracks the peak.
-      if (mbps > (getNodeBandwidth(db, node, now) ?? 0)) setNodeBandwidth(db, node, mbps, now);
+      if (mbps < MIN_PASSIVE_BANDWIDTH_MBPS) continue;
+      // Preserve a fresh active speed-test measurement — passive traffic bursts
+      // (or low usage) must not overwrite an explicit speed test.
+      const existing = getNodeBandwidthEntry(db, node, now);
+      if (existing?.source === "speedtest") continue;
+      if (mbps > (existing?.mbps ?? 0)) setNodeBandwidth(db, node, mbps, now, "passive");
     }
   }
 

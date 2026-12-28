@@ -1093,4 +1093,57 @@ describe("buildMultiConfig — REALITY defaults", () => {
     expect(byName.get("TrojanImplicit")?.["client-fingerprint"]).toBe("chrome");
     expect(byName.get("PlainSs")?.["client-fingerprint"]).toBeUndefined();
   });
+
+  it("emits fallback over primary/backup url-test tiers for speed channels and orders primaries first for select", () => {
+    const primaryA = px("NL ⚡", "1.1.1.1");
+    const backupA = px("NL · запас", "2.2.2.2");
+    const backupNames = new Set(["NL · запас"]);
+
+    const speedCfg = parse(
+      buildMultiConfig([
+        channel({
+          proxies: [backupA, primaryA],
+          backupNames,
+        }),
+      ]),
+    );
+    const speedGroups = speedCfg["proxy-groups"] as Array<{
+      name: string;
+      type: string;
+      lazy?: boolean;
+      proxies: string[];
+    }>;
+    expect(speedGroups.find((g) => g.name === "AUTO")).toMatchObject({
+      type: "fallback",
+      proxies: ["AUTO-primary", "AUTO-backup"],
+    });
+    expect(speedGroups.find((g) => g.name === "AUTO-primary")).toMatchObject({
+      type: "url-test",
+      proxies: ["NL ⚡"],
+    });
+    expect(speedGroups.find((g) => g.name === "AUTO-backup")).toMatchObject({
+      type: "url-test",
+      lazy: true,
+      proxies: ["NL · запас"],
+    });
+
+    const selectCfg = parse(
+      buildMultiConfig([
+        channel({
+          policy: sticky,
+          proxies: [backupA, primaryA],
+          backupNames,
+        }),
+      ]),
+    );
+    const selectGroups = selectCfg["proxy-groups"] as Array<{
+      name: string;
+      type: string;
+      proxies: string[];
+    }>;
+    expect(selectGroups.find((g) => g.name === "AUTO")).toMatchObject({
+      type: "select",
+      proxies: ["NL ⚡", "NL · запас"],
+    });
+  });
 });

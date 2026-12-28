@@ -57,6 +57,16 @@ export function NodesScreen() {
     }),
   );
 
+  const setBackup = useMutation(
+    trpc.nodes.setBackup.mutationOptions({
+      onSuccess: (data) => {
+        void qc.invalidateQueries({ queryKey: trpc.nodes.list.queryKey() });
+        warnIfNotApplied(data.applied);
+      },
+      onError: (e) => toast.error(e.message),
+    }),
+  );
+
   const delay = useMutation(trpc.nodes.delay.mutationOptions());
 
   // Optimistically write a node's measured delay into the cached view so the value
@@ -161,9 +171,11 @@ export function NodesScreen() {
             totals={totals}
             pingingNames={pingingNames}
             selectPending={select.isPending}
+            backupPending={setBackup.isPending}
             onSelect={(name) => select.mutate({ group: "PROXY", name })}
             onPing={pingOne}
             onToggleExcluded={(name, excluded) => setExcluded.mutate({ name, excluded })}
+            onToggleBackup={(name, backup) => setBackup.mutate({ name, backup })}
             onAuto={onAuto}
             onManual={onManual}
             lastDecision={{
@@ -187,9 +199,11 @@ function Body({
   totals,
   pingingNames,
   selectPending,
+  backupPending,
   onSelect,
   onPing,
   onToggleExcluded,
+  onToggleBackup,
   onAuto,
   onManual,
   lastDecision,
@@ -203,9 +217,11 @@ function Body({
   totals: ReturnType<typeof useLiveState>["totals"];
   pingingNames: Set<string>;
   selectPending: boolean;
+  backupPending: boolean;
   onSelect: (name: string) => void;
   onPing: (name: string) => void;
   onToggleExcluded: (name: string, excluded: boolean) => void;
+  onToggleBackup: (name: string, backup: boolean) => void;
   onAuto: () => void;
   onManual: () => void;
   lastDecision: { reason: string; at: number | null };
@@ -238,9 +254,11 @@ function Body({
         all={all}
         sources={sources}
         pingingNames={pingingNames}
+        backupPending={backupPending}
         onSelect={onSelect}
         onPing={onPing}
         onToggleExcluded={onToggleExcluded}
+        onToggleBackup={onToggleBackup}
       />
     </>
   );

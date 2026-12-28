@@ -1,4 +1,4 @@
-import { delayInput, selectNodeInput, setExcludedInput } from "@submerge/shared";
+import { delayInput, selectNodeInput, setBackupInput, setExcludedInput } from "@submerge/shared";
 import { db } from "../../db/client.js";
 import { prober } from "../../live/singleton.js";
 import { protectedProcedure, router } from "../../trpc/trpc.js";
@@ -11,6 +11,7 @@ import {
   collectProxies,
   listNodes,
   selectNode,
+  setBackup,
   setExcluded,
   testDelayWithDiagnostics,
 } from "./service.js";
@@ -44,6 +45,13 @@ export const nodesRouter = router({
   // config (an excluded node is dropped from the engine; including re-adds it).
   setExcluded: protectedProcedure.input(setExcludedInput).mutation(async ({ input }) => {
     setExcluded(db, input.name, input.excluded);
+    const { applied } = await applyConfig(db);
+    return { ok: true as const, applied };
+  }),
+  // Global backup-tier toggle: keep a node out of normal primary races while
+  // keeping it defined and ready for automatic fallback + manual selection.
+  setBackup: protectedProcedure.input(setBackupInput).mutation(async ({ input }) => {
+    setBackup(db, input.name, input.backup);
     const { applied } = await applyConfig(db);
     return { ok: true as const, applied };
   }),

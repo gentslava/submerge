@@ -1,4 +1,11 @@
-import { type NodeItem, type NodeProbeError, PSEUDO_NODE_SET, type Source } from "@submerge/shared";
+import {
+  type NodeBandwidthSource,
+  type NodeItem,
+  type NodeProbeError,
+  type NodeRuntimeHealth,
+  PSEUDO_NODE_SET,
+  type Source,
+} from "@submerge/shared";
 import { pluralRu } from "@/lib/plural";
 
 export type LatencyClass = "online" | "slow" | "timeout" | "idle";
@@ -34,6 +41,38 @@ export function probeErrorTitle(
   if (lastError.elapsedMs !== undefined) parts.push(`${lastError.elapsedMs} ms`);
   if (lastError.detail) parts.push(lastError.detail);
   return parts.join(" · ");
+}
+
+export function formatBandwidthBadge(
+  bw: { mbps: number; source: NodeBandwidthSource } | null,
+): { text: string; title: string } | null {
+  if (!bw || !Number.isFinite(bw.mbps)) return null;
+  if (bw.source === "passive") {
+    if (bw.mbps < 1) return null;
+    return {
+      text: `пик ${Math.round(bw.mbps)} Мбит/с`,
+      title: "Пик реального трафика (не спидтест)",
+    };
+  }
+  if (bw.mbps < 0.1) return null;
+  const formatted = bw.mbps < 9.95 ? bw.mbps.toFixed(1) : String(Math.round(bw.mbps));
+  return {
+    text: `${formatted} Мбит/с`,
+    title: "Результат активного теста скорости",
+  };
+}
+
+export function runtimeHealthBadge(
+  health?: NodeRuntimeHealth,
+): { label: string; title: string; degraded: boolean } | null {
+  if (!health || (health.errors15m === 0 && !health.degraded)) return null;
+  const kindPart = health.lastErrorKind ? ` (${health.lastErrorKind})` : "";
+  const degradedPart = health.degraded ? " · временно исключён из автовыбора" : "";
+  return {
+    label: health.degraded ? `сбои · ${health.errors15m}` : `${health.errors15m} ош.`,
+    title: `Ошибки подключений за 15 мин: ${health.errors15m}${kindPart}${degradedPart}`,
+    degraded: health.degraded,
+  };
 }
 
 // Tailwind classes per latency class — kept here so every node component stays in sync.

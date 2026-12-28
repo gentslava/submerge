@@ -99,11 +99,22 @@ const definitions: Record<OperationalEventKey, OperationalEventDefinition> = {
     level: "warning",
     uiMessage: "Фоновая проверка доменов временно остановлена",
     stdoutMessage: "domain validation scheduler failed",
-    fields: (input) =>
-      typeof input.category === "string" &&
-      Object.hasOwn(domainValidationFailureCategories, input.category)
-        ? { category: input.category }
-        : undefined,
+    fields: (input) => {
+      if (
+        typeof input.category !== "string" ||
+        !Object.hasOwn(domainValidationFailureCategories, input.category)
+      ) {
+        return undefined;
+      }
+      const fields: NonNullable<LogDraft["fields"]> = { category: input.category };
+      if (
+        typeof input.sources === "string" &&
+        /^[a-z0-9:_-]{1,64}(?:,[a-z0-9:_-]{1,64}){0,7}$/iu.test(input.sources)
+      ) {
+        fields.sources = input.sources;
+      }
+      return fields;
+    },
   },
   "domain-rule-apply-worker-failed": {
     level: "warning",

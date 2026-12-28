@@ -21,7 +21,7 @@ import {
 } from "../../clients/mihomo.js";
 import { env } from "../../config/env.js";
 import type { Db } from "../../db/client.js";
-import { excludedNodes, sources } from "../../db/schema.js";
+import { backupNodes, excludedNodes, sources } from "../../db/schema.js";
 import { withLatencyHistory } from "../../live/latency-history.js";
 import { operationalLog } from "../../log.js";
 import { groupNameFor, resolveChannelProxies } from "../channels/pool.js";
@@ -52,6 +52,7 @@ import {
   finishConfigApply,
   recordConfigApplyCandidate,
 } from "./config-apply-journal.js";
+import { nodeHealthTracker } from "./health.js";
 import type {
   ChannelConfigInput,
   DomainValidationListenerInput,
@@ -136,6 +137,107 @@ export function setExcluded(db: Db, name: string, excluded: boolean): void {
   else db.delete(excludedNodes).where(eq(excludedNodes.name, name)).run();
 }
 
+export const BACKUP_PATTERN_SETTING_KEY = "backupNodePattern";
+export const MAX_BACKUP_PATTERN_LENGTH = 512;
+const MAX_BACKUP_KEYWORDS = 32;
+
+// Parse comma/semicolon/newline-separated case-insensitive backup keywords.
+export function parseBackupKeywords(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .slice(0, MAX_BACKUP_PATTERN_LENGTH)
+    .split(/[,;\n]+/u)
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length > 0)
+    .slice(0, MAX_BACKUP_KEYWORDS);
+}
+
+function normalizeNodeBaseName(name: string): string {
+  const withoutChannel = name.includes("::") ? name.slice(name.indexOf("::") + 2) : name;
+  return withoutChannel.replace(/ #\d+$/u, "");
+}
+
+export function matchesBackupKeywords(name: string, keywords: readonly string[]): boolean {
+  if (keywords.length === 0) return false;
+  const lower = name.toLowerCase();
+  const base = normalizeNodeBaseName(name).toLowerCase();
+  return keywords.some((kw) => lower.includes(kw) || base.includes(kw));
+}
+
+export function getManualBackupSet(db: Db): Set<string> {
+  return new Set(
+    db
+      .select()
+      .from(backupNodes)
+      .all()
+      .map((r) => r.name),
+  );
+}
+
+export function setBackup(db: Db, name: string, backup: boolean): void {
+  if (backup) db.insert(backupNodes).values({ name }).onConflictDoNothing().run();
+  else db.delete(backupNodes).where(eq(backupNodes.name, name)).run();
+}
+
+export function getBackupKeywords(db: Db): string[] {
+  return parseBackupKeywords(getSetting(db, BACKUP_PATTERN_SETTING_KEY));
+}
+
+/**
+ * Snapshot manual backup set and auto-backup keywords once so callers (like
+ * `ControllerRegistry.runOnce`) can test many nodes without repeating SQLite queries.
+ */
+export function createBackupMatcher(db: Db): (name: string) => boolean {
+  const manual = getManualBackupSet(db);
+  const keywords = getBackupKeywords(db);
+  return (name: string): boolean => {
+    if (manual.has(name)) return true;
+    const base = normalizeNodeBaseName(name);
+    if (base !== name && manual.has(base)) return true;
+    return matchesBackupKeywords(name, keywords);
+  };
+}
+
+export function isNodeBackup(db: Db, name: string): boolean {
+  return createBackupMatcher(db)(name);
+}
+
+export function resolveBackupSets(
+  db: Db,
+  proxies: ProxyConfig[],
+): { all: Set<string>; manual: Set<string>; auto: Set<string> } {
+  const manual = getManualBackupSet(db);
+  const keywords = getBackupKeywords(db);
+  const auto = new Set<string>();
+  const all = new Set<string>(manual);
+  if (keywords.length > 0) {
+    for (const entry of groupProxies(proxies)) {
+      const name = entry.kind === "single" ? entry.proxy.name : entry.base;
+      if (matchesBackupKeywords(name, keywords)) {
+        all.add(name);
+        auto.add(name);
+      }
+    }
+  }
+  return { all, manual, auto };
+}
+
+export function applyBackupFlags(view: NodeView, db: Db, dbProxies: ProxyConfig[]): NodeView {
+  const { all, auto } = resolveBackupSets(db, dbProxies);
+  if (all.size === 0) return view;
+  return {
+    ...view,
+    all: view.all.map((node) => {
+      if (PSEUDO_NODE_SET.has(node.name) || !all.has(node.name)) return node;
+      return {
+        ...node,
+        backup: true,
+        ...(auto.has(node.name) ? { backupAuto: true } : {}),
+      };
+    }),
+  };
+}
+
 export interface ApplyResult {
   nodes: number;
   // false = desired settings and a pending config were persisted, but activation
@@ -210,6 +312,7 @@ export function collectActiveRoutingInputs(
   const keep = (proxies: ProxyConfig[]): ProxyConfig[] =>
     proxies.filter((proxy) => !excluded.has(proxy.name));
   const inventory = keep(allProxies);
+  const { all: backupNames } = resolveBackupSets(db, inventory);
   const inputs: ChannelConfigInput[] = listChannels(db)
     .filter(
       (channel) =>
@@ -245,6 +348,7 @@ export function collectActiveRoutingInputs(
         groupName: groupNameFor(channel),
         policy: channel.policy,
         defaultRoute: channel.defaultRoute,
+        ...(backupNames.size > 0 ? { backupNames } : {}),
       };
       return channel.isDefault
         ? { ...proxyBase, proxies: inventory, race: pool }
@@ -675,8 +779,22 @@ export function toNodeView(
     }
     return item;
   });
-  // The AUTO url-test group reports the member it currently routes through via `now`.
-  return { now: group.now ?? null, autoNow: proxies.AUTO?.now ?? null, all };
+  // The AUTO group reports its currently-routed node via `now`. When AUTO is a
+  // tiered `fallback` group (`AUTO → AUTO-primary → <node>`), walk past internal
+  // tier groups so `autoNow` always resolves to the user-visible node/subgroup.
+  const resolveAutoNow = (): string | null => {
+    let cur = proxies.AUTO?.now;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      if (group.all?.includes(cur) && !PSEUDO_NODE_SET.has(cur)) return cur;
+      const info = proxies[cur];
+      if (!info?.all || !info.now) return cur;
+      cur = info.now;
+    }
+    return cur ?? null;
+  };
+  return { now: group.now ?? null, autoNow: resolveAutoNow(), all };
 }
 
 // Append DB-inventory nodes absent from the live /proxies view as idle rows. The
@@ -757,7 +875,7 @@ export async function listNodes(db: Db): Promise<NodeView> {
     meta,
     getExcludedSet(db),
   );
-  return view;
+  return nodeHealthTracker.overlayView(applyBackupFlags(view, db, dbProxies));
 }
 
 export interface DelayProbeOutcome {

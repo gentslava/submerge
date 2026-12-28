@@ -1,7 +1,8 @@
 import { clearFixedSelection, getProxies, selectProxy } from "../../clients/mihomo.js";
 import { db } from "../../db/client.js";
 import { getNodeBandwidth } from "../nodes/bandwidth.js";
-import { testDelay } from "../nodes/service.js";
+import { nodeHealthTracker } from "../nodes/health.js";
+import { createBackupMatcher, testDelay } from "../nodes/service.js";
 import { ControllerRegistry } from "./registry.js";
 import { listChannels, setChannelLastReason } from "./service.js";
 
@@ -16,6 +17,8 @@ export const registry = new ControllerRegistry({
   select: selectProxy,
   clearFixed: clearFixedSelection,
   bandwidthOf: (name) => getNodeBandwidth(db, name, Date.now()),
+  runtimeHealthOf: (name) => nodeHealthTracker.score(name),
+  createBackupMatcher: () => createBackupMatcher(db),
   persistReason: (id, reason, at) => setChannelLastReason(db, id, reason, at),
   now: () => Date.now(),
 });

@@ -88,6 +88,13 @@ export const excludedNodes = sqliteTable("excluded_nodes", {
   name: text("name").primaryKey(),
 });
 
+// Globally marked backup-tier nodes: excluded from normal primary auto-selection
+// while any healthy primary exists, activated automatically on primary outage.
+// Unlike excluded_nodes, backup nodes remain defined and manually selectable in PROXY.
+export const backupNodes = sqliteTable("backup_nodes", {
+  name: text("name").primaryKey(),
+});
+
 // Routing channels: each binds a matcher + pool + policy. Phase 1 seeds exactly one
 // non-deletable Default channel (is_default = true). policy/matcher are JSON blobs
 // validated by the shared Zod schemas at the service boundary.
@@ -155,6 +162,9 @@ export const nodeBandwidth = sqliteTable("node_bandwidth", {
   nodeName: text("node_name").primaryKey(),
   mbps: real("mbps").notNull(),
   testedAt: integer("tested_at").notNull(),
+  source: text("source", { enum: ["speedtest", "passive"] })
+    .notNull()
+    .default("passive"),
 });
 
 // Privacy-bounded destination observations. The canonical fingerprint excludes

@@ -1,6 +1,7 @@
 import type { NodeItem, Source } from "@submerge/shared";
 import { describe, expect, it } from "vitest";
 import {
+  formatBandwidthBadge,
   formatBytes,
   formatRate,
   groupNodes,
@@ -8,6 +9,7 @@ import {
   latencyLabel,
   probeErrorTitle,
   realNodes,
+  runtimeHealthBadge,
   securityBadge,
   serverCountLabel,
   transportBadge,
@@ -239,5 +241,31 @@ describe("nodeView", () => {
     expect(serverCountLabel(7)).toBe("7 серверов");
     expect(serverCountLabel(11)).toBe("11 серверов");
     expect(serverCountLabel(21)).toBe("21 сервер");
+  });
+
+  it("formats speedtest vs passive bandwidth badges and hides sub-1 Mbps passive noise", () => {
+    expect(formatBandwidthBadge(null)).toBeNull();
+    expect(formatBandwidthBadge({ mbps: 0.4, source: "passive" })).toBeNull();
+    expect(formatBandwidthBadge({ mbps: 367.4, source: "passive" })).toEqual({
+      text: "пик 367 Мбит/с",
+      title: "Пик реального трафика (не спидтест)",
+    });
+    expect(formatBandwidthBadge({ mbps: 74.6, source: "speedtest" })).toEqual({
+      text: "75 Мбит/с",
+      title: "Результат активного теста скорости",
+    });
+    expect(formatBandwidthBadge({ mbps: 9.96, source: "speedtest" })?.text).toBe("10 Мбит/с");
+    expect(formatBandwidthBadge({ mbps: 3.5, source: "speedtest" })?.text).toBe("3.5 Мбит/с");
+  });
+
+  it("formats runtimeHealth badges for warning vs degraded states", () => {
+    expect(runtimeHealthBadge(undefined)).toBeNull();
+    expect(runtimeHealthBadge({ errors15m: 0, degraded: false })).toBeNull();
+    expect(
+      runtimeHealthBadge({ errors15m: 2, degraded: false, lastErrorKind: "timeout" }),
+    ).toMatchObject({ label: "2 ош.", degraded: false });
+    expect(
+      runtimeHealthBadge({ errors15m: 12, degraded: true, lastErrorKind: "http-521" }),
+    ).toMatchObject({ label: "сбои · 12", degraded: true });
   });
 });

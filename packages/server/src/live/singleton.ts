@@ -20,8 +20,10 @@ import {
   startDomainRuleApplyWorker,
   wakeDomainRuleApplyWorker,
 } from "../modules/logs/singleton.js";
+import { nodeHealthTracker } from "../modules/nodes/health.js";
 import { recordPassiveBandwidth } from "../modules/nodes/passiveBandwidth.js";
 import {
+  applyBackupFlags,
   collectProxies,
   getExcludedSet,
   mergeDbInventory,
@@ -86,11 +88,17 @@ export const liveHub = new LiveHub({
     latestRawProxies = raw;
     prober.observe(raw);
     const dbProxies = collectProxies(db);
+    const excluded = getExcludedSet(db);
+    nodeHealthTracker.updateTopology(
+      raw,
+      dbProxies.filter((p) => !excluded.has(p.name)),
+    );
     const meta = proxyMeta(dbProxies);
     const { url: testUrl } = policyProbe(readDefaultPolicy(db));
     const view = prober.fillLastKnown(toNodeView(raw, meta, testUrl));
     const enriched = withLatencyHistory(db, view, raw, testUrl);
-    return mergeDbInventory(enriched, dbProxies, meta, getExcludedSet(db));
+    const merged = mergeDbInventory(enriched, dbProxies, meta, excluded);
+    return nodeHealthTracker.overlayView(applyBackupFlags(merged, db, dbProxies));
   },
   streamTraffic,
   getInterval: () => PULSE_MS,

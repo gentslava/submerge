@@ -46,6 +46,10 @@ export interface ProxyChannelConfigInput extends MatcherConfigInput {
   // the group races everything in `proxies` (back-compat / byte-identity). Lets the
   // default define the whole inventory in `proxies` while AUTO races only the pool.
   race?: ProxyConfig[];
+  // Optional set of node/collapsed-group names marked as backup tier. When a
+  // channel has both primary and backup members: speed emits a `fallback` group
+  // over `<group>-primary` and `<group>-backup`; select policies list primaries first.
+  backupNames?: ReadonlySet<string>;
 }
 
 export interface DirectChannelConfigInput extends MatcherConfigInput {
@@ -571,7 +575,13 @@ export function buildMultiConfigDocument(
   // the reserved names, every channel's own group name, and every channel's
   // bare proxy names — the joint-uniqueness guard (see collectSingleProxyNames).
   const usedSubGroupNames = new Set<string>(PSEUDO_NODE_SET);
-  for (const c of proxyChannels) usedSubGroupNames.add(c.groupName);
+  for (const c of proxyChannels) {
+    usedSubGroupNames.add(c.groupName);
+    if (c.policy.kind === "speed" && c.backupNames && c.backupNames.size > 0) {
+      usedSubGroupNames.add(`${c.groupName}-primary`);
+      usedSubGroupNames.add(`${c.groupName}-backup`);
+    }
+  }
   for (const name of collectSingleProxyNames(ordered)) usedSubGroupNames.add(name);
 
   const builds = new Map<string, ChannelBuild>();
@@ -641,7 +651,13 @@ export function buildMultiConfigDocument(
   // already claimed by a proxy-group. Reserve PSEUDO + channel group names +
   // every allocated subgroup name (now final) before deduping proxy names.
   const reservedGroupNames = new Set<string>(PSEUDO_NODE_SET);
-  for (const c of proxyChannels) reservedGroupNames.add(c.groupName);
+  for (const c of proxyChannels) {
+    reservedGroupNames.add(c.groupName);
+    if (c.policy.kind === "speed" && c.backupNames && c.backupNames.size > 0) {
+      reservedGroupNames.add(`${c.groupName}-primary`);
+      reservedGroupNames.add(`${c.groupName}-backup`);
+    }
+  }
   for (const spec of allSubGroups) reservedGroupNames.add(spec.name);
 
   // Bind only VPN sockets to WAN. DIRECT and LAN DNS must select their connected
@@ -656,38 +672,96 @@ export function buildMultiConfigDocument(
   const memberNames = (build: ChannelBuild): string[] =>
     build.topLevel.map((ref) => (ref.kind === "proxy" ? nameAt(ref.flatIndex) : ref.name));
 
-  // The names the channel's group RACES: its `race` subset, or all of `proxies` when
+  // The entries the channel's group RACES: its `race` subset, or all of `proxies` when
   // `race` is absent (byte-identity). Matched back to top-level entries by original
   // node name — the same key the pool used (resolveChannelProxies) — so two nodes on
-  // one server:port stay independently poolable. A collapsed subgroup is all-or-nothing
-  // (its members share the base name), so it races whole when any member is pooled.
-  const raceNames = (build: ChannelBuild): string[] => {
+  // one server:port stay independently poolable. Returning both final allocated `name`
+  // and original `raceName` lets backup-tier classification match channel-scoped
+  // subgroups (`ch-<id>::<base>`), single-pooled collapsed members (`<base> #1`), and
+  // deduped proxy names against the user's base-name backup set.
+  const raceEntries = (build: ChannelBuild): Array<{ name: string; raceName: string }> => {
     const race = build.channel.race;
-    if (!race) return memberNames(build);
-    const raceSet = new Set(race.map((p) => p.name));
+    const raceSet = race ? new Set(race.map((p) => p.name)) : null;
     return build.topLevel
-      .filter((ref) => raceSet.has(ref.raceName))
-      .map((ref) => (ref.kind === "proxy" ? nameAt(ref.flatIndex) : ref.name));
+      .filter((ref) => !raceSet || raceSet.has(ref.raceName))
+      .map((ref) => ({
+        name: ref.kind === "proxy" ? nameAt(ref.flatIndex) : ref.name,
+        raceName: ref.raceName,
+      }));
   };
+  const raceNames = (build: ChannelBuild): string[] => raceEntries(build).map((e) => e.name);
 
-  const groupFor = (build: ChannelBuild): Record<string, unknown> => {
-    const names = raceNames(build);
-    const members = names.length ? names : [gateway || directDefault ? "REJECT" : "DIRECT"];
+  const groupsFor = (build: ChannelBuild): Record<string, unknown>[] => {
+    const entries = raceEntries(build);
+    const names = entries.map((e) => e.name);
+    const backup = build.channel.backupNames;
+    const isBackupEntry = (entry: { name: string; raceName: string }) =>
+      backup ? backup.has(entry.name) || backup.has(entry.raceName) : false;
+    const primaryNames = backup
+      ? entries.filter((e) => !isBackupEntry(e)).map((e) => e.name)
+      : names;
+    const backupMembers = backup ? entries.filter((e) => isBackupEntry(e)).map((e) => e.name) : [];
+    const orderedNames =
+      primaryNames.length > 0 && backupMembers.length > 0
+        ? [...primaryNames, ...backupMembers]
+        : names;
+    const members = orderedNames.length
+      ? orderedNames
+      : [gateway || directDefault ? "REJECT" : "DIRECT"];
+
     if (build.channel.policy.kind === "speed") {
       const t = urlTestTuning(build.channel.policy);
-      return {
-        name: build.channel.groupName,
-        type: "url-test",
-        url: t.url,
-        "expected-status": expectedStatusForUrl(t.url),
-        interval: t.interval,
-        tolerance: t.tolerance,
-        lazy: t.lazy,
-        proxies: members,
-      };
+      const expected = expectedStatusForUrl(t.url);
+      if (primaryNames.length > 0 && backupMembers.length > 0) {
+        const primaryGroup = `${build.channel.groupName}-primary`;
+        const backupGroup = `${build.channel.groupName}-backup`;
+        return [
+          {
+            name: build.channel.groupName,
+            type: "fallback",
+            url: t.url,
+            "expected-status": expected,
+            interval: t.interval,
+            lazy: false,
+            proxies: [primaryGroup, backupGroup],
+          },
+          {
+            name: primaryGroup,
+            type: "url-test",
+            url: t.url,
+            "expected-status": expected,
+            interval: t.interval,
+            tolerance: t.tolerance,
+            lazy: t.lazy,
+            proxies: primaryNames,
+          },
+          {
+            name: backupGroup,
+            type: "url-test",
+            url: t.url,
+            "expected-status": expected,
+            interval: t.interval,
+            tolerance: t.tolerance,
+            lazy: true,
+            proxies: backupMembers,
+          },
+        ];
+      }
+      return [
+        {
+          name: build.channel.groupName,
+          type: "url-test",
+          url: t.url,
+          "expected-status": expected,
+          interval: t.interval,
+          tolerance: t.tolerance,
+          lazy: t.lazy,
+          proxies: members,
+        },
+      ];
     }
-    // sticky / manual: a dumb selector the server controller pins (Phase 2).
-    return { name: build.channel.groupName, type: "select", proxies: members };
+    // sticky / manual / optimal: a dumb selector the server controller pins (primaries first).
+    return [{ name: build.channel.groupName, type: "select", proxies: members }];
   };
 
   const defaultBuild = defaultChannel ? (builds.get(defaultChannel.id) as ChannelBuild) : undefined;
@@ -705,8 +779,9 @@ export function buildMultiConfigDocument(
   ];
 
   const channelGroups: Record<string, unknown>[] = [];
-  if (defaultBuild) channelGroups.push(groupFor(defaultBuild));
-  for (const c of nonDefaultProxy) channelGroups.push(groupFor(builds.get(c.id) as ChannelBuild));
+  if (defaultBuild) channelGroups.push(...groupsFor(defaultBuild));
+  for (const c of nonDefaultProxy)
+    channelGroups.push(...groupsFor(builds.get(c.id) as ChannelBuild));
 
   // Hidden speed-test group (Phase 4c): all inventory + REJECT, defaulting to REJECT
   // (first member). The test host is thus unreachable during normal use — NOT routed

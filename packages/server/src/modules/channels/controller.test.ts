@@ -7,6 +7,7 @@ import {
 } from "@submerge/shared";
 import { describe, expect, it } from "vitest";
 import type { ProxiesResponse } from "../../clients/mihomo.js";
+import type { RuntimeHealthScore } from "../nodes/health.js";
 import { ChannelController, pickBest, selectableNames, toGroupView } from "./controller.js";
 
 const node = (name: string, delay: number | null = null): NodeItem => ({
@@ -170,7 +171,16 @@ interface Harness {
   setProbe: (fn: (name: string) => number | null) => void;
 }
 
-function harness(policy: ChannelPolicy, group = "AUTO"): Harness {
+interface HarnessOptions {
+  group?: string;
+  runtimeHealthOf?: (name: string) => RuntimeHealthScore | null;
+  isBackup?: (name: string) => boolean;
+}
+
+function harness(policy: ChannelPolicy, groupOrOpts: string | HarnessOptions = "AUTO"): Harness {
+  const opts: HarnessOptions =
+    typeof groupOrOpts === "string" ? { group: groupOrOpts } : groupOrOpts;
+  const group = opts.group ?? "AUTO";
   let clock = 0;
   let probeFn: (name: string) => number | null = () => 50;
   const selected: string[] = [];
@@ -185,6 +195,8 @@ function harness(policy: ChannelPolicy, group = "AUTO"): Harness {
       selectedGroups.push(g);
       selected.push(name);
     },
+    ...(opts.runtimeHealthOf ? { runtimeHealthOf: opts.runtimeHealthOf } : {}),
+    ...(opts.isBackup ? { isBackup: opts.isBackup } : {}),
     clearFixed: async (g) => {
       clearedGroups.push(g);
     },
@@ -760,5 +772,150 @@ describe("ChannelController Phase 2 hardening", () => {
     await h.ctrl.tick(view(["AUTO", "A", "B", "C", "D"], "B"));
     expect(probed).toEqual(["A", "B"]);
     expect(h.selected).toEqual([]);
+  });
+});
+
+describe("ChannelController runtime reliability and backup tiers", () => {
+  it("optimal evacuates a runtime-degraded node immediately even when its generate_204 delay is lower", async () => {
+    const h = harness(
+      { kind: "optimal", testUrl: "https://x/204", intervalSec: 60 },
+      {
+        runtimeHealthOf: (n) =>
+          n === "CF-backup"
+            ? {
+                errors15m: 5,
+                successes15m: 10,
+                errorRate: 0.33,
+                factor: 0.1,
+                degraded: true,
+                cooldownUntil: 999_999,
+                lastErrorKind: "http-521",
+              }
+            : null,
+      },
+    );
+    h.setClock(5_000); // not even a `due` tick!
+    await h.ctrl.tick({
+      now: "CF-backup",
+      autoNow: "CF-backup",
+      all: [
+        { name: "CF-backup", type: "vless", delay: 85, history: [85], historyTimestamps: ["t1"] },
+        {
+          name: "Direct-fast",
+          type: "vless",
+          delay: 115,
+          history: [115],
+          historyTimestamps: ["t1"],
+        },
+      ],
+    });
+    expect(h.selected.at(-1)).toBe("Direct-fast");
+    expect(h.reasons.at(-1)?.reason).toContain("degraded");
+  });
+
+  it("optimal keeps backup nodes out of primary races and recovers back to primary when healthy", async () => {
+    const h = harness(
+      { kind: "optimal", testUrl: "https://x/204", intervalSec: 10 },
+      { isBackup: (n) => n.includes("запас") },
+    );
+    // Backup has lower synthetic ping (85ms vs 118ms), but primary must win.
+    h.setClock(10_000);
+    await h.ctrl.tick({
+      now: "NL ⚡",
+      autoNow: "NL ⚡",
+      all: [
+        { name: "NL · запас", type: "vless", delay: 85, history: [85], historyTimestamps: ["t1"] },
+        { name: "NL ⚡", type: "vless", delay: 118, history: [118], historyTimestamps: ["t1"] },
+      ],
+    });
+    expect(h.selected).toEqual([]);
+
+    // All primaries fail → automatically falls back to backup.
+    h.setClock(20_000);
+    await h.ctrl.tick({
+      now: "NL ⚡",
+      autoNow: "NL ⚡",
+      all: [
+        { name: "NL · запас", type: "vless", delay: 85, history: [85], historyTimestamps: ["t2"] },
+        { name: "NL ⚡", type: "vless", delay: null, history: [0], historyTimestamps: ["t2"] },
+      ],
+    });
+    expect(h.selected.at(-1)).toBe("NL · запас");
+
+    // Primary recovers → immediately moves back from backup to primary.
+    h.setClock(30_000);
+    await h.ctrl.tick({
+      now: "NL · запас",
+      autoNow: "NL · запас",
+      all: [
+        { name: "NL · запас", type: "vless", delay: 85, history: [85], historyTimestamps: ["t3"] },
+        { name: "NL ⚡", type: "vless", delay: 118, history: [118], historyTimestamps: ["t3"] },
+      ],
+    });
+    expect(h.selected.at(-1)).toBe("NL ⚡");
+    expect(h.reasons.at(-1)?.reason).toContain("primary recovered");
+  });
+
+  it("sticky evacuates a runtime-degraded node immediately and prefers primaries over backups", async () => {
+    let degraded = true;
+    const h = harness(stickyPolicy({ intervalSec: 60 }), {
+      isBackup: (n) => n === "Backup",
+      runtimeHealthOf: (n) =>
+        n === "Backup" && degraded
+          ? {
+              errors15m: 4,
+              successes15m: 2,
+              errorRate: 0.66,
+              factor: 0.1,
+              degraded: true,
+              cooldownUntil: 999_999,
+              lastErrorKind: "timeout",
+            }
+          : null,
+    });
+    h.setProbe((n) => (n === "Primary" ? 120 : 80));
+    h.setClock(5_000); // before 60s interval — degraded triggers immediate evacuation
+    await h.ctrl.tick(view(["AUTO", "Backup", "Primary"], "Backup"));
+    expect(h.selected.at(-1)).toBe("Primary");
+    expect(h.reasons.at(-1)?.reason).toContain("degraded");
+    degraded = false;
+  });
+
+  it("sticky throttles degraded evacuation attempts when no healthy alternative exists", async () => {
+    const probes: string[] = [];
+    const h = harness(stickyPolicy({ intervalSec: 60 }), {
+      runtimeHealthOf: () => ({
+        errors15m: 5,
+        successes15m: 0,
+        errorRate: 1,
+        factor: 0.1,
+        degraded: true,
+        cooldownUntil: 999_999,
+        lastErrorKind: "http-521",
+      }),
+    });
+    h.setProbe((n) => {
+      probes.push(n);
+      return 80;
+    });
+    h.setClock(0);
+    await h.ctrl.tick(view(["AUTO", "A", "B"], "A"));
+    const countAfterFirst = probes.length;
+
+    // 5 seconds later — must NOT re-probe the fleet!
+    h.setClock(5_000);
+    await h.ctrl.tick(view(["AUTO", "A", "B"], "A"));
+    expect(probes.length).toBe(countAfterFirst);
+    expect(h.selected).toEqual([]);
+  });
+
+  it("manual fallback prefers healthy primaries over backup nodes with lower synthetic delay", async () => {
+    const h = harness(
+      { kind: "manual", pinnedNode: "Pin", onFailure: "fallback" },
+      { isBackup: (n) => n === "Backup" },
+    );
+    h.setProbe((n) => (n === "Pin" ? null : n === "Backup" ? 80 : 120));
+    await h.ctrl.tick(view(["AUTO", "Pin", "Backup", "Primary"], "Pin"));
+    expect(h.selected.at(-1)).toBe("Primary");
   });
 });

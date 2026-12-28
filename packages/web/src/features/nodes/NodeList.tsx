@@ -8,9 +8,11 @@ interface NodeListProps {
   all: NodeItem[];
   sources: Source[];
   pingingNames: Set<string>;
+  backupPending?: boolean;
   onSelect(name: string): void;
   onPing(name: string): void;
   onToggleExcluded(name: string, excluded: boolean): void;
+  onToggleBackup?(name: string, backup: boolean): void;
 }
 
 export function NodeList({
@@ -18,9 +20,11 @@ export function NodeList({
   all,
   sources,
   pingingNames,
+  backupPending = false,
   onSelect,
   onPing,
   onToggleExcluded,
+  onToggleBackup,
 }: NodeListProps) {
   // Pseudo modes (AUTO/DIRECT/…) are not list rows — strategy lives in the control
   // above; the list shows only real subscription nodes, grouped by source.
@@ -33,11 +37,12 @@ export function NodeList({
         {/* Columns header */}
         <div className="node-list-header hidden items-center gap-4 border-b border-border-subtle bg-elevated px-4 py-[11px]">
           <span className="flex-1 text-caption text-text-tertiary">УЗЕЛ</span>
-          <span className="w-24 text-right text-caption text-text-tertiary">ПИНГ</span>
-          <span aria-hidden="true" className="w-12" />
-          <span aria-hidden="true" className="w-12" />
-          <span aria-hidden="true" className="w-10" />
-          <span aria-hidden="true" className="w-[120px]" />
+          <span className="w-24 shrink-0 text-right text-caption text-text-tertiary">ПИНГ</span>
+          <span aria-hidden="true" className="w-12 shrink-0" />
+          <span aria-hidden="true" className="w-12 shrink-0" />
+          {onToggleBackup && <span aria-hidden="true" className="w-10 shrink-0" />}
+          <span aria-hidden="true" className="w-10 shrink-0" />
+          <span aria-hidden="true" className="w-[120px] shrink-0" />
         </div>
 
         {nodes.length === 0 ? (
@@ -55,9 +60,11 @@ export function NodeList({
               group={g}
               now={now}
               pingingNames={pingingNames}
+              backupPending={backupPending}
               onSelect={onSelect}
               onPing={onPing}
               onToggleExcluded={onToggleExcluded}
+              {...(onToggleBackup ? { onToggleBackup } : {})}
             />
           ))
         )}

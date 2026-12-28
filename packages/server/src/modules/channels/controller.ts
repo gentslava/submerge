@@ -13,6 +13,7 @@ import {
   PSEUDO_NODE_SET,
 } from "@submerge/shared";
 import { historyForUrl, type MihomoProxy, type ProxiesResponse } from "../../clients/mihomo.js";
+import type { RuntimeHealthScore } from "../nodes/health.js";
 import { policyProbe } from "./service.js";
 
 // The real exit nodes a channel can pin, in view order.
@@ -93,6 +94,12 @@ export interface ControllerDeps {
   // for a node with no on-demand/passive measurement yet. Optional — absent in tests
   // and for policies that never rank by bandwidth.
   bandwidthOf?: (name: string) => number | null;
+  // Real-time runtime dial reliability from Mihomo's log stream (NodeHealthTracker).
+  // Optional — absent in isolated unit tests.
+  runtimeHealthOf?: (name: string) => RuntimeHealthScore | null;
+  // Whether a node is marked as backup-tier (manual or via backupNodePattern).
+  // Backup nodes only enter auto-selection when no healthy primary exists.
+  isBackup?: (name: string) => boolean;
   // Clear the group's manually-pinned ("fixed") member so a url-test group resumes
   // racing (DELETE /proxies/{group}). Only the speed policy needs this — see tickSpeed.
   clearFixed: (group: string) => Promise<void>;
@@ -118,7 +125,17 @@ export function toGroupView(
     const last = ds.at(-1);
     return last && last.delay > 0 ? last.delay : null;
   };
-  const all: NodeItem[] = g.all.map((name) => {
+  const tierPrimary = `${group}-primary`;
+  const tierBackup = `${group}-backup`;
+  const isTieredFallback =
+    g.all.length === 2 && g.all[0] === tierPrimary && g.all[1] === tierBackup;
+  const memberNames = isTieredFallback
+    ? [...(proxies[tierPrimary]?.all ?? []), ...(proxies[tierBackup]?.all ?? [])]
+    : g.all;
+  const resolvedNow = isTieredFallback
+    ? ((g.now ? proxies[g.now]?.now : undefined) ?? g.now ?? null)
+    : (g.now ?? null);
+  const all: NodeItem[] = memberNames.map((name) => {
     const info = proxies[name];
     if (info?.all && !PSEUDO_NODE_SET.has(name)) {
       const active = info.now ? proxies[info.now] : undefined;
@@ -140,7 +157,7 @@ export function toGroupView(
       ...(h.length > 0 ? { historyTimestamps: h.map((e) => e.time) } : {}),
     };
   });
-  return { now: g.now ?? null, autoNow: g.now ?? null, all };
+  return { now: resolvedNow, autoNow: resolvedNow, all };
 }
 
 export class ChannelController {
@@ -149,6 +166,7 @@ export class ChannelController {
   // -Infinity (not 0) so the very first tick always runs the health check,
   // even when the injected clock also starts at 0 (as in tests).
   private lastCheck = Number.NEGATIVE_INFINITY;
+  private lastDegradedEvacAttempt = Number.NEGATIVE_INFINITY;
   private lastSpeedNow: string | null = null;
   // The fixed pin the speed policy has already unpinned + logged, so a pin that
   // stubbornly persists (e.g. mihomo's store-selected cache re-reporting `fixed`
@@ -189,6 +207,7 @@ export class ChannelController {
     this.failures = 0;
     this.heldSince = null;
     this.lastCheck = Number.NEGATIVE_INFINITY;
+    this.lastDegradedEvacAttempt = Number.NEGATIVE_INFINITY;
     this.lastSpeedNow = null;
     this.lastClearedFixed = null;
     this.optimalLatency.clear();
@@ -210,24 +229,54 @@ export class ChannelController {
   // Mbps wins; a candidate without a fresh value is only chosen when NO candidate is
   // cached (then → fastest). So a stale peak can't pin a slow node forever, and
   // freshly-added-but-unmeasured nodes fall back to latency rather than being hidden.
+  private isBackupNode(name: string): boolean {
+    return this.deps.isBackup?.(name) === true;
+  }
+
+  private isRuntimeDegraded(name: string): boolean {
+    return this.deps.runtimeHealthOf?.(name)?.degraded === true;
+  }
+
   private async pickByCriterion(
     names: string[],
     url: string,
     criterion: "fastest" | "lowest-loss" | "highest-bandwidth",
   ): Promise<string | null> {
     if (names.length === 0) return null;
-    if (criterion === "highest-bandwidth") {
-      const scored = names
-        .map((n) => ({ n, bw: this.deps.bandwidthOf?.(n) ?? null }))
-        .filter((x): x is { n: string; bw: number } => x.bw != null)
-        .sort((a, b) => b.bw - a.bw);
-      for (const candidate of scored) {
-        const d = await this.deps.probe(candidate.n, url);
-        if (d != null && d > 0) return candidate.n;
+    // Tiered preference: healthy primaries → healthy backups → remaining (degraded).
+    const tiers = [
+      names.filter((n) => !this.isBackupNode(n) && !this.isRuntimeDegraded(n)),
+      names.filter((n) => this.isBackupNode(n) && !this.isRuntimeDegraded(n)),
+      names.filter((n) => this.isRuntimeDegraded(n)),
+    ].filter((tier) => tier.length > 0);
+
+    for (const tier of tiers) {
+      if (criterion === "highest-bandwidth") {
+        const scored = tier
+          .map((n) => ({ n, bw: this.deps.bandwidthOf?.(n) ?? null }))
+          .filter((x): x is { n: string; bw: number } => x.bw != null)
+          .sort((a, b) => b.bw - a.bw);
+        for (const candidate of scored) {
+          const d = await this.deps.probe(candidate.n, url);
+          if (d != null && d > 0) return candidate.n;
+        }
+        const fastest = await pickBest(tier, url, "fastest", this.deps.probe);
+        if (fastest) {
+          const d = await this.deps.probe(fastest, url);
+          if (d != null && d > 0) return fastest;
+        }
+        continue;
       }
-      return pickBest(names, url, "fastest", this.deps.probe);
+      const picked = await pickBest(tier, url, criterion, this.deps.probe);
+      if (picked) {
+        // When multiple tiers exist, verify the winner is actually reachable before
+        // accepting it so a dead primary tier cleanly falls through to backups.
+        if (tiers.length === 1) return picked;
+        const d = await this.deps.probe(picked, url);
+        if (d != null && d > 0) return picked;
+      }
     }
-    return pickBest(names, url, criterion, this.deps.probe);
+    return names[0] ?? null;
   }
 
   protected record(entry: DecisionEntry): void {
@@ -250,6 +299,7 @@ export class ChannelController {
   ): Promise<void> {
     if (to !== from) await this.deps.select(this.deps.group, to);
     this.heldSince = at;
+    this.lastDegradedEvacAttempt = Number.NEGATIVE_INFINITY;
     this.record({ at, channelId, from, to, reason });
   }
 
@@ -274,13 +324,22 @@ export class ChannelController {
       await this.tickOptimal(view, channel.id, policy, t, due);
       return;
     }
-    if (!due) return;
-    this.lastCheck = t;
+    // Sticky channels also evacuate immediately when the pinned node trips
+    // runtime circuit-breaker cooldown (521/502/timeout burst), without waiting
+    // for the full health-check interval — throttled to once per interval if no
+    // healthy alternative exists so we never probe-storm the fleet every 5s.
+    const stickyDegraded =
+      policy.kind === "sticky" && Boolean(view.autoNow && this.isRuntimeDegraded(view.autoNow));
+    const degradedEvacDue =
+      stickyDegraded && t - this.lastDegradedEvacAttempt >= intervalSec * 1000 - 1000;
+    if (!due && !degradedEvacDue) return;
+    if (due) this.lastCheck = t;
     if (policy.kind === "manual") {
       await this.tickManual(view, channel.id, policy, url, t); // Task 4
       return;
     }
-    await this.tickSticky(view, channel.id, policy, url, t);
+    if (stickyDegraded) this.lastDegradedEvacAttempt = t;
+    await this.tickSticky(view, channel.id, policy, url, t, stickyDegraded, due);
   }
 
   // Active + statistics-driven: rank candidates by EWMA "effective latency" (smoothed
@@ -303,13 +362,16 @@ export class ChannelController {
 
     const active = view.autoNow;
     const initial = !active || !candidates.includes(active);
-    // Between scoring ticks, only a measured timeout warrants abandoning a
-    // valid selection. On `due` ticks, always update EWMA and allow recovery
-    // if an active node stays permanently unmeasured (`delay == null`, e.g.
-    // after a failed probe wrote nothing to mihomo's history).
+    const activeHealth = !initial && active ? (this.deps.runtimeHealthOf?.(active) ?? null) : null;
+    const activeDegraded = activeHealth?.degraded === true;
+    const activeIsBackup = !initial && Boolean(active && this.isBackupNode(active));
+    // Between scoring ticks, a measured timeout OR active runtime degradation
+    // warrants abandoning the current selection immediately. On `due` ticks,
+    // always update EWMA and allow recovery if an active node stays unmeasured
+    // or is sitting on a backup node while primaries are healthy.
     const current = view.all.find((n) => n.name === active);
     const timeout = current?.history.at(-1) === 0;
-    if (!initial && !timeout && !due) return;
+    if (!initial && !timeout && !activeDegraded && !due) return;
 
     // Sample once per configured interval, regardless of extra liveness checks.
     const alpha = 1 - 2 ** (-1 / OPTIMAL_EWMA_HALF_LIFE_SAMPLES);
@@ -350,38 +412,64 @@ export class ChannelController {
     // after 2 consecutive unmeasured due ticks with a reachable alternative, treat
     // the active node as down so the channel can never freeze permanently.
     if (!initial && !timeout && current?.delay == null) {
+      if (!due) return;
       this.optimalActiveNullTicks += 1;
       if (this.optimalActiveNullTicks < 2) return;
     } else {
       this.optimalActiveNullTicks = 0;
     }
 
-    // Effective latency = smoothed latency inflated by unreliability. A never-measured
-    // node has no latency yet → +∞ so it's never chosen until it proves reachable.
-    // Precompute once per candidate (the argmin + the reason both read it).
+    // Effective latency = smoothed latency inflated by BOTH synthetic probe loss
+    // and live runtime dial unreliability (NodeHealthTracker).
     const eff = new Map<string, number>();
     for (const name of candidates) {
       const lat = this.optimalLatency.get(name) ?? delayOf(name);
+      const probeSuccess = this.optimalSuccess.get(name) ?? 1;
+      const runtimeFactor = this.deps.runtimeHealthOf?.(name)?.factor ?? 1;
       eff.set(
         name,
         lat === null
           ? Number.POSITIVE_INFINITY
-          : lat / Math.max(this.optimalSuccess.get(name) ?? 1, OPTIMAL_SUCCESS_EPSILON),
+          : lat / Math.max(probeSuccess * runtimeFactor, OPTIMAL_SUCCESS_EPSILON),
       );
     }
     const effOf = (name: string): number => eff.get(name) ?? Number.POSITIVE_INFINITY;
     // Round for the decision log; "∞" for a still-unmeasured node.
     const num = (v: number): string => (Number.isFinite(v) ? String(Math.round(v)) : "∞");
 
-    // Require a positive latest result even on initial selection. A recently
-    // failed node is a last resort only if the new selection also goes down.
+    // Require a positive latest result even on initial selection. Prefer healthy
+    // primary nodes first, then healthy backup nodes, then cooled-down/degraded
+    // nodes only as a last resort when the active node itself is down or degraded.
     for (const [name, until] of this.optimalRetryAfter) {
       if (at >= until) this.optimalRetryAfter.delete(name);
     }
     const reachable = candidates.filter((name) => name !== active && delayOf(name) !== null);
-    const preferred = reachable.filter((name) => !this.optimalRetryAfter.has(name));
+    const isCooledOrDegraded = (name: string) =>
+      this.optimalRetryAfter.has(name) || this.isRuntimeDegraded(name);
+    const primaryHealthy = reachable.filter(
+      (name) => !this.isBackupNode(name) && !isCooledOrDegraded(name),
+    );
+    const backupHealthy = reachable.filter(
+      (name) => this.isBackupNode(name) && !isCooledOrDegraded(name),
+    );
     const activeRaw = initial ? null : delayOf(active);
-    const pool = preferred.length === 0 && activeRaw === null ? reachable : preferred;
+    const activeHealthyPrimary =
+      !initial && !activeIsBackup && activeRaw !== null && !activeDegraded;
+    // A healthy primary never voluntarily switches to a backup node; backups only
+    // enter the pool when no healthy primary alternative exists and active is not
+    // a healthy primary.
+    let pool: string[];
+    if (primaryHealthy.length > 0) {
+      pool = primaryHealthy;
+    } else if (activeHealthyPrimary) {
+      pool = [];
+    } else if (backupHealthy.length > 0) {
+      pool = backupHealthy;
+    } else if (activeRaw === null || activeDegraded) {
+      pool = reachable;
+    } else {
+      pool = [];
+    }
     let target: string | null = null;
     for (const name of pool) {
       if (target === null || effOf(name) < effOf(target)) target = name;
@@ -408,6 +496,39 @@ export class ChannelController {
     // when every other node is clearly faster right now (e.g. 358 ms raw vs 259 ms best).
     const activeScore = activeRaw != null ? Math.max(activeEff, activeRaw) : activeEff;
 
+    // (0a) Runtime degradation evacuation — real traffic dial errors (521/502/timeout
+    // burst) override a green generate_204 ping and evacuate immediately.
+    if (activeDegraded && target && !this.isRuntimeDegraded(target)) {
+      const kind = activeHealth?.lastErrorKind ? ` ${activeHealth.lastErrorKind}` : "";
+      await this.apply(
+        channelId,
+        active,
+        target,
+        `optimal: ${active} degraded (${activeHealth?.errors15m ?? 0} err${kind}) → ${target} (${num(targetEff)} ms eff)`,
+        at,
+      );
+      this.optimalActiveMisses = 0;
+      this.optimalActiveNullTicks = 0;
+      this.optimalSlowTicks = 0;
+      return;
+    }
+
+    // (0b) Primary recovery — if currently running on a backup node and a healthy
+    // primary is reachable, return to primary immediately.
+    if (activeIsBackup && target && !this.isBackupNode(target)) {
+      await this.apply(
+        channelId,
+        active,
+        target,
+        `optimal: primary recovered ${active} → ${target} (${num(targetEff)} ms eff)`,
+        at,
+      );
+      this.optimalActiveMisses = 0;
+      this.optimalActiveNullTicks = 0;
+      this.optimalSlowTicks = 0;
+      return;
+    }
+
     // (1) Liveness failover — a dead active node is abandoned immediately (threshold 1);
     // its smoothed eff would climb too slowly to move it otherwise.
     this.optimalActiveMisses = activeRaw != null ? 0 : this.optimalActiveMisses + 1;
@@ -430,6 +551,11 @@ export class ChannelController {
       this.optimalSlowTicks = 0;
       return;
     }
+
+    // Off-cadence ticks only handle immediate degradation evacuation (0a) and
+    // liveness failover (1) — never advance slow-streak or proactive switches
+    // every 5s when all candidates are degraded.
+    if (!due) return;
 
     // (2) Slow-but-alive escape — the active node is up but its RAW current latency is far
     // worse than the best reachable node's RAW latency (a gap the smoothed eff can hide when
@@ -473,6 +599,8 @@ export class ChannelController {
     policy: Extract<ChannelPolicy, { kind: "sticky" }>,
     url: string,
     at: number,
+    degraded = false,
+    due = true,
   ): Promise<void> {
     const candidates = selectableNames(view);
     if (candidates.length === 0) return;
@@ -488,6 +616,58 @@ export class ChannelController {
 
     // Adopt a pre-existing valid pin without switching (start its hold window).
     if (this.heldSince === null) this.heldSince = at;
+
+    // Runtime circuit-breaker evacuation: a node hitting live dial-error bursts
+    // (521/502/timeout) switches immediately without waiting for generate_204 failure.
+    if (degraded) {
+      const health = this.deps.runtimeHealthOf?.(active);
+      const others = candidates.filter((c) => c !== active);
+      const best = await this.pickByCriterion(others, url, policy.initialCriterion);
+      if (best && !this.isRuntimeDegraded(best)) {
+        const kind = health?.lastErrorKind ? ` ${health.lastErrorKind}` : "";
+        await this.apply(
+          channelId,
+          active,
+          best,
+          `${active} degraded (${health?.errors15m ?? 0} err${kind}) → ${best}`,
+          at,
+        );
+        this.failures = 0;
+        return;
+      }
+      // If we ran off-cadence solely to evacuate and no healthy alternative exists,
+      // stop here without advancing the periodic failure counter or max-hold timer.
+      if (!due) return;
+    }
+
+    // Primary recovery: when pinned on a backup node, return to a healthy primary
+    // as soon as one passes its probe.
+    if (this.isBackupNode(active)) {
+      const healthyPrimaries = candidates.filter(
+        (c) => !this.isBackupNode(c) && !this.isRuntimeDegraded(c),
+      );
+      if (healthyPrimaries.length > 0) {
+        const bestPrimary = await this.pickByCriterion(
+          healthyPrimaries,
+          url,
+          policy.initialCriterion,
+        );
+        if (bestPrimary) {
+          const d = await this.deps.probe(bestPrimary, url);
+          if (d != null && d > 0) {
+            await this.apply(
+              channelId,
+              active,
+              bestPrimary,
+              `primary recovered: ${active} → ${bestPrimary}`,
+              at,
+            );
+            this.failures = 0;
+            return;
+          }
+        }
+      }
+    }
 
     // Forced refresh after max-hold, even while healthy.
     if (policy.maxHoldHours != null && at - this.heldSince >= policy.maxHoldHours * 3_600_000) {
@@ -574,14 +754,19 @@ export class ChannelController {
     if (policy.onFailure === "fallback") {
       const d = await this.deps.probe(pin, url);
       if (d == null || d <= 0) {
-        // Already running on a healthy fallback node — keep it without re-probing
-        // the entire fleet every cycle.
-        if (active && active !== pin && candidates.includes(active)) {
+        // Already running on a healthy non-degraded fallback node — keep it without
+        // re-probing the entire fleet every cycle.
+        if (
+          active &&
+          active !== pin &&
+          candidates.includes(active) &&
+          !this.isRuntimeDegraded(active)
+        ) {
           const activeDelay = await this.deps.probe(active, url);
           if (activeDelay != null && activeDelay > 0) return;
         }
         const others = candidates.filter((c) => c !== pin);
-        const best = await pickBest(others, url, "fastest", this.deps.probe);
+        const best = await this.pickByCriterion(others, url, "fastest");
         if (best) {
           // apply() always records the fallback reason; it only re-issues the
           // mihomo select when `best` differs from the currently active node.

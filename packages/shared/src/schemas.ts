@@ -80,6 +80,18 @@ export const nodeProbeErrorSchema = z.object({
 });
 export type NodeProbeError = z.infer<typeof nodeProbeErrorSchema>;
 
+export const nodeRuntimeHealthSchema = z.object({
+  errors15m: z.number().int().nonnegative(),
+  lastErrorKind: z.string().optional(),
+  degraded: z.boolean(),
+});
+export type NodeRuntimeHealth = z.infer<typeof nodeRuntimeHealthSchema>;
+
+export const nodeBandwidthSourceSchema = z.enum(["speedtest", "passive"]);
+export type NodeBandwidthSource = z.infer<typeof nodeBandwidthSourceSchema>;
+
+export const DEFAULT_BACKUP_NODE_PATTERN = "запас, backup, fallback, резерв";
+
 // A member server inside a collapsed url-test node.
 export const nodeMemberSchema = z.object({
   name: z.string(),
@@ -90,6 +102,7 @@ export const nodeMemberSchema = z.object({
   network: z.string().optional(),
   security: z.enum(["reality", "tls", "none", "amneziawg"]).optional(),
   lastError: nodeProbeErrorSchema.optional(),
+  runtimeHealth: nodeRuntimeHealthSchema.optional(),
 });
 export type NodeMember = z.infer<typeof nodeMemberSchema>;
 
@@ -115,7 +128,13 @@ export const nodeItemSchema = z.object({
   // Global deny-list flag: true = dropped from the engine config (never routed/pinged),
   // shown greyed + «исключён» in the UI. Absent/false = a normal node.
   excluded: z.boolean().optional(),
+  // Global backup tier flag: true = kept out of normal primary races while any
+  // healthy primary exists, activated automatically on primary outage.
+  backup: z.boolean().optional(),
+  // True when `backup` was matched automatically via the `backupNodePattern` setting.
+  backupAuto: z.boolean().optional(),
   lastError: nodeProbeErrorSchema.optional(),
+  runtimeHealth: nodeRuntimeHealthSchema.optional(),
 });
 export type NodeItem = z.infer<typeof nodeItemSchema>;
 
@@ -180,6 +199,8 @@ export const setSettingInput = z.object({
 export type SetSettingInput = z.infer<typeof setSettingInput>;
 export const setExcludedInput = z.object({ name: z.string().min(1), excluded: z.boolean() });
 export type SetExcludedInput = z.infer<typeof setExcludedInput>;
+export const setBackupInput = z.object({ name: z.string().min(1), backup: z.boolean() });
+export type SetBackupInput = z.infer<typeof setBackupInput>;
 
 // Live (SSE) — high-frequency traffic samples + the fan-out event union.
 export const trafficSampleSchema = z.object({ up: z.number(), down: z.number() });
