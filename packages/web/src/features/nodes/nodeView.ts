@@ -65,13 +65,17 @@ export function formatBandwidthBadge(
 export function runtimeHealthBadge(
   health?: NodeRuntimeHealth,
 ): { label: string; title: string; degraded: boolean } | null {
-  if (!health || (health.errors15m === 0 && !health.degraded)) return null;
-  const kindPart = health.lastErrorKind ? ` (${health.lastErrorKind})` : "";
-  const degradedPart = health.degraded ? " · временно исключён из автовыбора" : "";
+  // Only surface a badge when the node is actually benched by the runtime
+  // circuit breaker — 1-2 isolated errors over 15 minutes are visual noise.
+  if (!health?.degraded) return null;
+  const parts = ["Частые сбои подключений"];
+  if (health.errors15m > 0) parts.push(`${health.errors15m} за 15 мин`);
+  if (health.lastErrorKind) parts.push(health.lastErrorKind);
+  parts.push("временно отстранён из автовыбора");
   return {
-    label: health.degraded ? `сбои · ${health.errors15m}` : `${health.errors15m} ош.`,
-    title: `Ошибки подключений за 15 мин: ${health.errors15m}${kindPart}${degradedPart}`,
-    degraded: health.degraded,
+    label: "нестабилен",
+    title: parts.join(" · "),
+    degraded: true,
   };
 }
 

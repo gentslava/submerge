@@ -258,14 +258,14 @@ describe("nodeView", () => {
     expect(formatBandwidthBadge({ mbps: 3.5, source: "speedtest" })?.text).toBe("3.5 Мбит/с");
   });
 
-  it("formats runtimeHealth badges for warning vs degraded states", () => {
+  it("formats runtimeHealth badges only when a node is actively degraded", () => {
     expect(runtimeHealthBadge(undefined)).toBeNull();
     expect(runtimeHealthBadge({ errors15m: 0, degraded: false })).toBeNull();
     expect(
       runtimeHealthBadge({ errors15m: 2, degraded: false, lastErrorKind: "timeout" }),
-    ).toMatchObject({ label: "2 ош.", degraded: false });
+    ).toBeNull();
     expect(
       runtimeHealthBadge({ errors15m: 12, degraded: true, lastErrorKind: "http-521" }),
-    ).toMatchObject({ label: "сбои · 12", degraded: true });
+    ).toMatchObject({ label: "нестабилен", degraded: true });
   });
 });

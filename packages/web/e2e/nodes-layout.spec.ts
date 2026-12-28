@@ -40,6 +40,18 @@ for (const width of [320, 390, 425]) {
     await expect(page.getByRole("button", { name: "Пинг всех" })).toBeHidden();
     await expect(page.getByTestId("nodes-auto-params")).toHaveCSS("display", "grid");
     await expectNoDocumentOverflow(page);
+    const valueRects = await page
+      .locator(".nodes-auto-param-content > :last-child")
+      .evaluateAll((elements) =>
+        elements.map((element) => {
+          const rect = element.getBoundingClientRect();
+          return { left: Math.round(rect.left), height: Math.round(rect.height) };
+        }),
+      );
+    expect(valueRects.length).toBeGreaterThanOrEqual(4);
+    const firstLeft = valueRects[0]?.left ?? 0;
+    expect(valueRects.every((r) => Math.abs(r.left - firstLeft) <= 1)).toBe(true);
+    expect(valueRects.every((r) => r.height <= 26)).toBe(true);
   });
 }
 

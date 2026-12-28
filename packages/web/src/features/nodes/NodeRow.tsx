@@ -72,8 +72,14 @@ export function NodeRow({
   const canSpeedTest = speedTest !== null;
   // Sub-line: a collapsed group shows its server count ("5 серверов"); a plain
   // node shows its protocol badges (VLESS · TCP · Reality / · WS · TLS).
-  const badges = isGroup ? serverCountLabel(members.length) : typeBadges(item).join(" · ");
+  const badgeParts = isGroup ? [serverCountLabel(members.length)] : typeBadges(item);
+  const badges = badgeParts.join(" · ");
   const sub = bwBadge ? (badges ? `${badges} · ${bwBadge.text}` : bwBadge.text) : badges;
+  // On mobile, allow wrapping strictly after the `·` separator while keeping each
+  // token (`пик 367 Мбит/с`, `5 серверов`, `XHTTP`) indivisible via NBSP.
+  const mobileSub = [...badgeParts, ...(bwBadge ? [bwBadge.text] : [])]
+    .map((part) => part.replace(/ /g, "\u00A0"))
+    .join("\u00A0· ");
   const subTitle = bwBadge?.title;
 
   // Dot + name (+ trailing chevron for groups) + sub. The dot stays the first
@@ -104,10 +110,7 @@ export function NodeRow({
           {!isExcluded && healthBadge && (
             <span
               title={healthBadge.title}
-              className={cn(
-                "shrink-0 rounded-full px-2 py-0.5 font-mono text-fine font-semibold",
-                healthBadge.degraded ? "bg-timeout-bg text-timeout" : "bg-slow-bg text-slow",
-              )}
+              className="shrink-0 whitespace-nowrap rounded-full bg-timeout-bg px-2 py-0.5 text-fine font-semibold text-timeout"
             >
               {healthBadge.label}
             </span>
@@ -144,7 +147,7 @@ export function NodeRow({
         isBackup={isBackup}
         isBackupAuto={isBackupAuto}
         healthBadge={healthBadge}
-        sub={sub}
+        mobileSub={mobileSub}
         subTitle={subTitle}
         isGroup={isGroup}
         expanded={expanded}
@@ -339,12 +342,7 @@ export function NodeRow({
                       {memberHealth && (
                         <span
                           title={memberHealth.title}
-                          className={cn(
-                            "shrink-0 rounded-full px-1.5 py-0.5 font-mono text-fine font-semibold",
-                            memberHealth.degraded
-                              ? "bg-timeout-bg text-timeout"
-                              : "bg-slow-bg text-slow",
-                          )}
+                          className="shrink-0 whitespace-nowrap rounded-full bg-timeout-bg px-1.5 py-0.5 text-fine font-semibold text-timeout"
                         >
                           {memberHealth.label}
                         </span>
@@ -382,12 +380,7 @@ export function NodeRow({
                       {memberHealth && (
                         <span
                           title={memberHealth.title}
-                          className={cn(
-                            "shrink-0 rounded-full px-1.5 py-0.5 font-mono text-fine font-semibold",
-                            memberHealth.degraded
-                              ? "bg-timeout-bg text-timeout"
-                              : "bg-slow-bg text-slow",
-                          )}
+                          className="shrink-0 whitespace-nowrap rounded-full bg-timeout-bg px-1.5 py-0.5 text-fine font-semibold text-timeout"
                         >
                           {memberHealth.label}
                         </span>
@@ -432,7 +425,7 @@ interface MobileNodeRowProps {
   isBackup: boolean;
   isBackupAuto: boolean;
   healthBadge: { label: string; title: string; degraded: boolean } | null;
-  sub: string;
+  mobileSub: string;
   subTitle: string | undefined;
   isGroup: boolean;
   expanded: boolean;
@@ -455,7 +448,7 @@ function MobileNodeRow({
   isBackup,
   isBackupAuto,
   healthBadge,
-  sub,
+  mobileSub,
   subTitle,
   isGroup,
   expanded,
@@ -545,10 +538,7 @@ function MobileNodeRow({
           {!isExcluded && healthBadge && (
             <span
               title={healthBadge.title}
-              className={cn(
-                "shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-fine font-semibold",
-                healthBadge.degraded ? "bg-timeout-bg text-timeout" : "bg-slow-bg text-slow",
-              )}
+              className="shrink-0 whitespace-nowrap rounded-full bg-timeout-bg px-2 py-0.5 text-fine font-semibold text-timeout"
             >
               {healthBadge.label}
             </span>
@@ -557,9 +547,9 @@ function MobileNodeRow({
       )}
 
       <div className="flex min-w-0 items-center justify-between gap-3">
-        {sub !== "" ? (
-          <span title={subTitle} className="min-w-0 truncate text-xs text-text-tertiary">
-            {sub}
+        {mobileSub !== "" ? (
+          <span title={subTitle} className="min-w-0 leading-snug text-xs text-text-tertiary">
+            {mobileSub}
           </span>
         ) : (
           <span aria-hidden="true" className="min-w-0 flex-1" />

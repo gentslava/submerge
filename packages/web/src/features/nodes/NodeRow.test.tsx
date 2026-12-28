@@ -191,7 +191,7 @@ describe("NodeRow", () => {
     render(<NodeRow {...base} item={item} onToggleBackup={onToggleBackup} />);
 
     expect(screen.getAllByText("резерв")).toHaveLength(2);
-    expect(screen.getAllByText("сбои · 5")).toHaveLength(2);
+    expect(screen.getAllByText("нестабилен")).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Сделать NL · запас основным" }));
     expect(onToggleBackup).toHaveBeenCalledWith(false);
   });
